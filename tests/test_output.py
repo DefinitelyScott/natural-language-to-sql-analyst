@@ -70,3 +70,55 @@ def test_cli_csv_output(capsys):
     out_lines = capsys.readouterr().out.strip().splitlines()
     assert out_lines[0] == "order_count"
     assert out_lines[1] == "900"
+
+
+def test_format_markdown_renders_a_pipe_table():
+    out = output.format_markdown(["category", "revenue"], [("Home", 10.5), ("Office", 3)])
+    assert out.splitlines() == [
+        "| category | revenue |",
+        "| --- | ---: |",
+        "| Home | 10.5 |",
+        "| Office | 3 |",
+    ]
+
+
+def test_format_markdown_aligns_by_value_type_not_column_name():
+    """Alignment follows the data: a text column stays left even if it looks numeric
+    by name, a numeric column with a NULL stays right, and bools are not numbers."""
+    out = output.format_markdown(
+        ["region_count", "n", "flag", "empty"],
+        [("East", 1, True, None), ("West", None, False, None)],
+    )
+    assert out.splitlines()[1] == "| --- | ---: | --- | --- |"
+    # NULL renders as an empty cell rather than the string "None".
+    assert out.splitlines()[3] == "| West |  | False |  |"
+
+
+def test_format_markdown_escapes_values_that_would_break_the_table():
+    out = output.format_markdown(["name"], [("a|b",), ("line1\nline2",), ("ends\\",)])
+    body = out.splitlines()[2:]
+    # Exactly three body rows: the newline did not start a fourth.
+    assert body == ["| a\\|b |", "| line1 line2 |", "| ends\\\\ |"]
+
+
+def test_format_markdown_with_no_rows_is_still_a_valid_table():
+    assert output.format_markdown(["a"], []) == "| a |\n| --- |"
+
+
+def test_format_markdown_rejects_a_row_of_the_wrong_length():
+    with pytest.raises(ValueError, match="row 2 has 1 values for 2 columns"):
+        output.format_markdown(["a", "b"], [(1, 2), (3,)])
+
+
+@pytest.mark.skipif(not os.path.exists(DB), reason="sample DB not built")
+def test_cli_markdown_output_is_clean_stdout(capsys):
+    code = cli.main(
+        ["ask", "Show revenue by category", "--db", DB, "--format", "markdown"]
+    )
+    assert code == 0
+    captured = capsys.readouterr()
+    lines = captured.out.strip().splitlines()
+    assert lines[:2] == ["| category | revenue |", "| --- | ---: |"]
+    # Header + separator + one row per category (4 in the sample DB).
+    assert len(lines) == 6
+    assert "SQL:" in captured.err and "SQL:" not in captured.out

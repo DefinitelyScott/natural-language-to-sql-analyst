@@ -247,16 +247,23 @@ dropping rows.
 
 ### `nl2sql/output.py`
 
-Three pure formatters — `nl2sql.output.format_table`,
-`nl2sql.output.format_csv`, `nl2sql.output.format_json` — sharing a
-`(columns, rows)` signature so the CLI can pick one by name.
+Four pure formatters — `nl2sql.output.format_table`,
+`nl2sql.output.format_csv`, `nl2sql.output.format_json`,
+`nl2sql.output.format_markdown` — sharing a `(columns, rows)` signature so the
+CLI can pick one by name.
+
+The Markdown table decides each column's alignment from its values (right for
+all-numeric, left otherwise) rather than from its name, and escapes `|` so a
+value cannot split a cell. It is deliberately a presentation format: a newline
+inside a value is collapsed to a space, which is fine for a table pasted into a
+PR and wrong for data a program reads back — that is what CSV and JSON are for.
 
 Only the table formatter takes a row limit. A terminal preview should stay
 readable; an export should be complete, so the machine-readable formats apply no
 limit of their own. They still cannot *promise* completeness, because
 `runner.run` capped the rows before they ever arrived — hence the truncation
 warning, which the CLI writes to stderr in every format so it can never land
-inside a redirected CSV or JSON file.
+inside a redirected CSV, JSON or Markdown file.
 
 ### `nl2sql/catalog.py`
 

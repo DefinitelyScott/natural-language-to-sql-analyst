@@ -51,12 +51,13 @@
 {"canonical": "Show the distribution of orders per customer.", "paraphrase": "How many orders does each customer typically place?"}
 {"canonical": "How many orders contain products from more than one category?", "paraphrase": "How many orders span multiple categories?"}
 {"canonical": "What were total sales by month in 2024?", "paraphrase": "Break the 2024 total sales down by month.", "known_gap": "the rule keys on the literal word order 'total sales by month'; inverting it to 'total sales down by month' is not reached"}
-{"canonical": "Show the 7-day moving average of daily revenue.", "paraphrase": "Smooth daily revenue with a rolling weekly average.", "known_gap": "the window adjective must sit directly beside 'average'; 'rolling weekly average' separates them, and 'smoothed' is matched only next to revenue/sales"}
+{"canonical": "Show the 7-day moving average of daily revenue.", "paraphrase": "Smooth daily revenue with a rolling weekly average."}
 {"canonical": "What share of revenue comes from the top 20% of customers?", "paraphrase": "How concentrated is revenue among our biggest customers?"}
 {"canonical": "What is the best-selling product in each category?", "paraphrase": "Within each category, which product sold the most units?", "known_gap": "the rule needs a top/best word adjacent to 'product'; 'sold the most units' carries the same meaning with none of that vocabulary"}
 {"canonical": "Which category do customers buy from first?", "paraphrase": "Which category acquires the most customers?"}
 {"canonical": "Which customers have never placed an order?", "paraphrase": "Which customers signed up but never ordered?"}
-{"canonical": "Which customers have never placed an order?", "paraphrase": "Show customers with no orders.", "known_gap": "the rule requires the explicit word 'never'; a bare 'no orders' also reads as 'none in the window', which the at-risk rule owns"}
+{"canonical": "Which customers have never placed an order?", "paraphrase": "Show customers with no orders."}
+{"canonical": "Which customers have never placed an order?", "paraphrase": "List the customers without any orders."}
 {"canonical": "How many customers are in each region?", "paraphrase": "Show the number of customers by region."}
 {"canonical": "How many customers are in each region?", "paraphrase": "Which region has the most customers?"}
 {"canonical": "What are the bottom 5 products by revenue?", "paraphrase": "Which products generated the least sales?"}
@@ -94,3 +95,8 @@
 {"canonical": "Which customers placed the most orders?", "paraphrase": "Which customers buy most often?"}
 {"canonical": "What was each category's best and worst month?", "paraphrase": "Which month was strongest for each category?"}
 {"canonical": "What was each category's best and worst month?", "paraphrase": "In which month did each category peak?"}
+{"canonical": "How many customers have placed only one order?", "paraphrase": "How many one-time customers are there?"}
+{"canonical": "How many customers have placed only one order?", "paraphrase": "How many customers ordered just once?"}
+{"canonical": "Show weekly revenue.", "paraphrase": "What was revenue by week?"}
+{"canonical": "Show weekly revenue.", "paraphrase": "What were total sales each week?"}
+{"canonical": "Show weekly revenue.", "paraphrase": "Show week-by-week revenue."}

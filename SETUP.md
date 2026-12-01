@@ -34,6 +34,10 @@ automatically uses `.venv/bin/python` when it exists.
 
 The helper:
 
+0. checks git state first (`scripts/git_preflight.sh`): it stops if there is no
+   `origin` remote, if a stale `.git/index.lock` is left over, or if `origin` has
+   commits this clone has not pulled — the last one would otherwise surface as a
+   rejected push *after* the commit was made,
 1. builds the sample database (`scripts/build_sample_db.py`),
 2. runs the test suite (`pytest`),
 3. runs the evaluation harness (`evals/evaluate.py`),

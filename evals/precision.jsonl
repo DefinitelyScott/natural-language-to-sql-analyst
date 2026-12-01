@@ -40,3 +40,16 @@
 {"question": "Which customer placed the most orders in each region?", "reason": "a per-region ranking; the most-frequent-customers rule ranks the whole customer base and must decline rather than answer with one global leaderboard"}
 {"question": "What was each category's best month in 2023?", "reason": "year-scoped; the per-category best-month rule ranks every month on record and must decline rather than ignore the year"}
 {"question": "What was each region's best month?", "reason": "a per-region ranking; the per-category best-month rule groups by category and the company-wide best-month rule declines a dimension word"}
+{"question": "Which customers ordered only once?", "reason": "asks for a list of customers; the one-time-customers rule returns a single count"}
+{"question": "How many customers have placed an order?", "reason": "counts only customers with orders; the customer-count rule counts every row in customers, including the ones who never ordered"}
+{"question": "How many customers bought only once in 2024?", "reason": "year-scoped; the one-time-customers rule counts orders across all dates"}
+{"question": "Show customers with no orders in 2024.", "reason": "year-scoped; the never-ordered rule finds customers with no orders at all, which is a smaller set than customers who skipped one year"}
+{"question": "Which customers have had no orders since March?", "reason": "a window bounded by 'since' asks for lapsed customers; the never-ordered rule ignores dates and the at-risk rule's 90-day cutoff is a different window"}
+{"question": "Show customers with no orders in each region.", "reason": "asks for a per-region breakdown; the never-ordered rule returns one ungrouped list"}
+{"question": "Show the 30-day moving average of daily revenue.", "reason": "window length; the moving-average rule is fixed at a 7-day frame (ROWS BETWEEN 6 PRECEDING AND CURRENT ROW)"}
+{"question": "Show a 3-month rolling average of revenue.", "reason": "window length and series; the moving-average rule smooths daily revenue over 7 days only"}
+{"question": "Show the rolling average of weekly revenue.", "reason": "series grain; the moving-average rule returns one row per day, not per week"}
+{"question": "Show the 7-day moving average of daily revenue in 2023.", "reason": "year-scoped; the moving-average calendar spine runs from the first order to the last with no date filter"}
+{"question": "Show weekly revenue in 2024.", "reason": "year-scoped; the weekly-revenue rule covers every week on record and must decline rather than ignore the year"}
+{"question": "What is the average weekly revenue?", "reason": "a single summary of the weekly series, not the series itself; the weekly-revenue rule returns one row per week"}
+{"question": "Which week had the highest revenue?", "reason": "asks for the top week, not every week; no rule ranks weeks"}

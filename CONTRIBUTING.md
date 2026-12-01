@@ -232,3 +232,8 @@ if any of them fail:
 ```bash
 ./scripts/push.sh "feat: add revenue-by-region question pattern + gold row"
 ```
+
+Before those checks it runs `scripts/git_preflight.sh`, which fetches `origin`
+and refuses to continue if your branch is behind it (or if a stale
+`.git/index.lock` is in the way). Run `git pull --rebase origin main` and try
+again; committing on a stale base is what turns into a rejected push.

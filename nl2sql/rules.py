@@ -83,6 +83,20 @@ _PINNED_YEAR_ONLY = (
     rf"\A(?!.*(?:{_RELATIVE_PERIOD}|\b(?!{PINNED_YEAR}\b)(?:19|20)\d{{2}}\b))"
 )
 
+#: Prefix that declines a question bounding its time span with a connective
+#: rather than a named period: "since March", "within 90 days", "recently".
+#:
+#: :data:`_UNSCOPED_ONLY` only recognises a named window ("last 30 days",
+#: "2023"), which is enough for rules whose phrasing rarely carries anything
+#: else. It is not enough for "customers with no orders since March": that
+#: question names no period the guard knows, yet it plainly asks about a
+#: window. Kept separate (and used only by the never-ordered rule's "no
+#: orders" alternative) so the broad aggregate rules do not suddenly decline
+#: phrasings such as "average order value before discounts".
+_NO_WINDOW_CONNECTIVE = (
+    r"\A(?!.*\b(?:since|within|recent(?:ly)?|lately|before|after|during|until)\b)"
+)
+
 #: Phrases that ask for a *breakdown* — one row per group — rather than a single
 #: number: "by region", "per category", "in each region", "for every month".
 #: Used only as the body of :data:`_UNGROUPED_ONLY`.
@@ -140,6 +154,49 @@ _ASCENDING_RANK = r"\b(?:bottom|worst|least|lowest|fewest|smallest|weakest)\b"
 #: deliberate — "customers who spent at least $500" is a threshold filter, which
 #: no leaderboard rule computes either.
 _DESCENDING_ONLY = rf"\A(?!.*{_ASCENDING_RANK})"
+
+#: A window of exactly one week, spelled the ways a question names it: "7-day",
+#: "seven day", "1-week", "one week". Used only inside :data:`_OTHER_WINDOW`.
+_WEEK_WINDOW = r"\b(?:7|seven)[-\s]?days?\b|\b(?:1|one)[-\s]?weeks?\b"
+
+#: A window length, or a non-daily series, that the moving-average SQL does not
+#: compute. Two shapes:
+#:
+#: * an explicit length that is not one week ("30-day", "3-month", "fourteen
+#:   day"). The negative lookahead in front of the length is what exempts
+#:   "7-day": the length is only counted when it does not start a week window.
+#:   Numbers are spelled out from a closed list rather than as ``\w+`` on
+#:   purpose, because ``\w+\s+day`` would also match "per day" and decline the
+#:   daily question the rule exists for;
+#: * a coarser series ("monthly", "quarterly", "yearly", "annual") or weekly
+#:   *revenue* as the thing being averaged. "A rolling weekly average" is the
+#:   7-day window and stays answerable; "a rolling average of weekly revenue"
+#:   asks for a series of weeks, which the SQL does not produce.
+_OTHER_WINDOW = (
+    rf"(?!{_WEEK_WINDOW})"
+    r"\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|"
+    r"twelve|fourteen|twenty|thirty|sixty|ninety)[-\s]?"
+    r"(?:day|week|month|quarter|year)s?\b"
+    r"|\b(?:monthly|quarterly|yearly|annual|annually)\b"
+    r"|\bweekly\s+(?:revenue|sales|totals?)\b"
+)
+
+#: Prefix for the moving-average rule, whose SQL is fixed at
+#: ``ROWS BETWEEN 6 PRECEDING AND CURRENT ROW`` over every day on record.
+#:
+#: The fourth guard of the family. The rule's matcher accepts any "moving
+#: average", so "show the 30-day moving average" and "a 3-month rolling
+#: average" used to come back as the 7-day series. The output column is named
+#: ``avg_7day_revenue``, so the substitution is visible to a careful reader,
+#: but the answer is still to a different question, and a smoothed line looks
+#: equally plausible at any window. Declining routes these to
+#: ``NoRuleMatchError`` and the "did you mean" suggestions, which name the
+#: 7-day rule. Period scopes ("in 2023", "last 90 days") are declined too, for
+#: the same reason as :data:`_UNSCOPED_ONLY`: the calendar spine runs from the
+#: first order to the last and honours no date filter.
+#:
+#: Parameterising the window would be the feature; this is only the guard.
+_WEEK_WINDOW_ONLY = rf"\A(?!.*(?:{_PERIOD_SCOPED}))(?!.*(?:{_OTHER_WINDOW}))"
 
 
 def build_catalog() -> list[tuple[re.Pattern[str], str]]:
@@ -708,11 +765,20 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
         # matcher owns the moving/rolling/trailing-average and "smoothed"
         # vocabulary, which no other rule uses, so it neither shadows nor
         # is shadowed by the AOV or cumulative-revenue rules.
+        #
+        # The SQL computes one window (seven days) over one series (daily
+        # revenue, all dates), so ``_WEEK_WINDOW_ONLY`` declines a question
+        # naming any other window, a coarser series, or a period. "Weekly" is
+        # allowed between "rolling" and "average" because "a rolling weekly
+        # average" *is* the 7-day window.
         (
             re.compile(
-                r"(moving|rolling|trailing)\s+(average|avg|mean)|"
+                _WEEK_WINDOW_ONLY
+                + r".*(?:"
+                r"(moving|rolling|trailing)\s+(weekly\s+)?(average|avg|mean)|"
                 r"\b(7|seven)[-\s]?day\s+(average|avg|mean)|"
-                r"smoothed\s+(daily\s+)?(revenue|sales)",
+                r"smoothed\s+(daily\s+)?(revenue|sales)"
+                r")",
                 re.I,
             ),
             """
@@ -1836,9 +1902,21 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
         # directly below for the usual first-rule-wins reason: "how many
         # customers have never ordered?" would otherwise be answered with
         # the total customer count, a correct-looking number for a different
-        # question. The matcher requires the explicit word "never", so the
-        # ambiguous phrasings ("customers with no orders") stay with the
-        # at-risk rule, which owns the period-scoped reading of them.
+        # question.
+        #
+        # The last alternative also answers the "no orders" phrasings
+        # ("customers with no orders", "customers without any orders"),
+        # which used to decline. They are ambiguous in a way "never" is not:
+        # "customers with no orders in the last 90 days" means *lapsed*
+        # customers, a different population that the at-risk rule owns. So
+        # that alternative -- and only that one -- carries its own guards:
+        # _UNSCOPED_ONLY plus a few connectives ("since", "within",
+        # "recently", ...) send any time-qualified reading on to the at-risk
+        # rule or to a decline, and _UNGROUPED_ONLY declines "...in each
+        # region", because this SQL has no grouping to offer. With no window
+        # named, "no orders" can only mean none at all, which is exactly what
+        # the NOT EXISTS below computes. The "never" alternatives are left
+        # unguarded as before: "never" already rules out a window.
         (
             re.compile(
                 r"customers?\b[^?]*\bnever\b[^?]*"
@@ -1847,7 +1925,14 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
                 r"[^?]*\bcustomers?\b|"
                 r"\bwho\b[^?]*\b(?:has|have)\s+never\s+"
                 r"(?:order(?:ed)?|bought|purchased?)\b|"
-                r"\bnever[-\s](?:ordered|bought|purchased)\s+(?:customers?|signups?)\b",
+                r"\bnever[-\s](?:ordered|bought|purchased)\s+(?:customers?|signups?)\b|"
+                + _UNSCOPED_ONLY
+                + _UNGROUPED_ONLY
+                + _NO_WINDOW_CONNECTIVE
+                + r"[^?]*\bcustomers?\b[^?]*\b(?:"
+                r"(?:with|having|has|have|had)\s+(?:placed\s+)?(?:no|zero)\s+"
+                r"|without\s+(?:any\s+|an?\s+)?"
+                r")orders?\b",
                 re.I,
             ),
             """
@@ -1958,6 +2043,44 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
             ORDER BY order_count DESC, region
             """,
         ),
+        # One-time customers: people who have placed exactly one order. The
+        # mirror image of the repeat-customer count further down, and the
+        # rule that answers a question which used to be answered wrongly:
+        # "how many customers bought only once?" reached the plain customer
+        # count below and came back as 120, the size of the whole customer
+        # table, instead of the 7 who actually ordered once. Together the two
+        # counts partition every customer who has ordered (one-time + repeat
+        # = ordering customers); customers who never ordered are in neither,
+        # which is why this is not simply "total minus repeat".
+        #
+        # Counting phrasing is required ("how many", "number of", "count of")
+        # because the SQL returns one number: "which customers ordered only
+        # once?" asks for a list of names and must decline rather than be
+        # answered with a count. _UNSCOPED_ONLY and _UNGROUPED_ONLY apply for
+        # the usual reasons -- there is no date filter and no GROUP BY.
+        (
+            re.compile(
+                _UNSCOPED_ONLY
+                + _UNGROUPED_ONLY
+                + r"(?=.*\b(?:how many|number of|count of)\b)"
+                + r".*(?:"
+                + r"\b(?:one[-\s]?time|single[-\s]?(?:order|purchase))\s+"
+                + r"(?:customers?|buyers?|shoppers?|purchasers?)\b"
+                + r"|\b(?:customers?|buyers?|shoppers?)\b.*\b(?:only|just|exactly)\s+"
+                + r"(?:once|one\s+(?:order|purchase)|a\s+single\s+(?:order|purchase))\b"
+                + r")",
+                re.I,
+            ),
+            """
+            SELECT COUNT(*) AS one_time_customers
+            FROM (
+                SELECT customer_id
+                FROM orders
+                GROUP BY customer_id
+                HAVING COUNT(*) = 1
+            )
+            """,
+        ),
         (
             # Guarded by _UNSCOPED_ONLY: this counts every row in
             # `customers`, so "how many customers churned last month?" is
@@ -1965,10 +2088,17 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
             # the same reason in the other dimension: it returns one number,
             # so "how many customers are in each category?" is not one
             # either — the region breakdown above is the only grouping of
-            # this count the catalog implements.
+            # this count the catalog implements. The third lookahead declines
+            # any question qualified by purchasing behaviour ("customers who
+            # placed an order", "customers who bought only once"): those count
+            # a subset of the table, so answering with every row is the same
+            # silent over-count. The one-time and repeat counts that *are*
+            # implemented have their own rules.
             re.compile(
                 _UNSCOPED_ONLY
                 + _UNGROUPED_ONLY
+                + r"(?!.*\b(?:order(?:ed|s)?|bought|buy(?:s|ing)?|purchas\w*"
+                + r"|spen(?:d|t|ding))\b)"
                 + r".*how many (?:customers|users)",
                 re.I,
             ),
@@ -2905,6 +3035,67 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
             )
             GROUP BY month
             ORDER BY month
+            """,
+        ),
+        # Revenue by calendar week -- the grain between the daily moving
+        # average and the monthly totals. Weekly is the usual cadence for a
+        # trading review, and it is the series the moving-average rule
+        # explicitly declines ("a rolling average of weekly revenue"), so
+        # without this rule every weekly phrasing fell through to a miss.
+        #
+        # Each order is labelled with the Monday that starts its week:
+        # date(d, '-6 days', 'weekday 1') steps back six days, then forward
+        # to the first Monday on or after that point, which is d itself when
+        # d is a Monday and the previous Monday otherwise. A date label was
+        # chosen over strftime('%W') (week-of-year number) because %W
+        # restarts at every 1 January: a week that straddles New Year would
+        # be split into two partial rows, and "week 00" of one year would
+        # sort before "week 52" of the previous one only by accident of the
+        # year prefix. A Monday date is one unambiguous, sortable key.
+        #
+        # Like orders-by-month, item totals are summed per order in a
+        # derived table first, so COUNT(*) counts orders rather than line
+        # items. A week with no orders produces no row (there is no calendar
+        # table to anchor a LEFT JOIN on), and the first and last weeks on
+        # record can be partial: on the sample data the final row covers a
+        # single day. Both are visible in the output and noted in the README
+        # rather than padded or trimmed.
+        #
+        # Guards: _UNSCOPED_ONLY, because the SQL covers every week on
+        # record; a second dimension ("weekly revenue by region") is
+        # declined because nothing here groups by it; and summaries or
+        # transformations of the series ("average weekly revenue", "best
+        # week", "week-over-week growth", "rolling ...") are declined because
+        # each asks for a different result than the plain series. "Day of
+        # week" phrasings never match: they need the word "weekly" or
+        # "by/per/each week", and the day-of-week rule below owns them.
+        (
+            re.compile(
+                _UNSCOPED_ONLY
+                + r"(?!.*\b(?:regions?|categor(?:y|ies)|products?|customers?"
+                r"|segments?|tiers?)\b)"
+                r"(?!.*\b(?:average|avg|mean|median|growth|grow\w*|change[sd]?"
+                r"|over|moving|rolling|trailing|cumulative|running|best|worst"
+                r"|highest|lowest|top|most|least|peak|busiest)\b)"
+                r".*(?:\bweekly\s+(?:revenue|sales|orders?|totals?)\b"
+                r"|\b(?:revenue|sales|orders?)\b[^?]*\b(?:by|per|each|every)\s+week\b"
+                r"|\bweek[-\s]by[-\s]week\s+(?:revenue|sales)\b)",
+                re.I,
+            ),
+            """
+            SELECT date(order_date, '-6 days', 'weekday 1') AS week_start,
+                   COUNT(*) AS orders,
+                   ROUND(SUM(total), 2) AS revenue
+            FROM (
+                SELECT o.id AS id,
+                       o.order_date AS order_date,
+                       SUM(oi.quantity * oi.unit_price) AS total
+                FROM orders o
+                JOIN order_items oi ON oi.order_id = o.id
+                GROUP BY o.id, o.order_date
+            )
+            GROUP BY week_start
+            ORDER BY week_start
             """,
         ),
         # Revenue split by day of the week (Sunday..Saturday). SQLite's

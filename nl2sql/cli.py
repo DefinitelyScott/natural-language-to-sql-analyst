@@ -24,7 +24,7 @@ _DEFAULT_DB = os.path.join(_REPO_ROOT, "data", "store.db")
 _DEFAULT_GOLD = os.path.join(_REPO_ROOT, "evals", "gold.jsonl")
 
 # How many rows to show in the human-readable table preview before truncating.
-# csv/json output is never truncated — an export should be complete.
+# csv/json/markdown output is never truncated — an export should be complete.
 _TABLE_PREVIEW_ROWS = 20
 
 # Commands that read the database. `rules` inspects only the in-process rule
@@ -194,14 +194,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     ask.add_argument(
         "--format",
-        choices=("table", "csv", "json"),
+        choices=("table", "csv", "json", "markdown"),
         default="table",
         help=(
-            "output format (default: table). With csv/json, only the data is "
-            "written to stdout so it can be redirected to a file; the generated "
-            "SQL and any truncation warning go to stderr. csv/json write every "
-            "row the --max-rows cap allowed through, with no preview limit of "
-            "their own."
+            "output format (default: table). With csv/json/markdown, only the "
+            "data is written to stdout so it can be redirected to a file; the "
+            "generated SQL and any truncation warning go to stderr. These "
+            "formats write every row the --max-rows cap allowed through, with "
+            "no preview limit of their own. markdown is a GitHub-flavored pipe "
+            "table for pasting into a PR, issue or report."
         ),
     )
 
@@ -428,9 +429,9 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     # Warn on stderr in every format. It is a diagnostic, not data, so it must
-    # not land in a redirected csv/json file — and in table mode the preview's
-    # "... (N more rows)" line would otherwise read as the full remainder when
-    # the row cap has already discarded rows behind it.
+    # not land in a redirected csv/json/markdown file — and in table mode the
+    # preview's "... (N more rows)" line would otherwise read as the full
+    # remainder when the row cap has already discarded rows behind it.
     if ans.result.truncated:
         print(
             f"Warning: result truncated to {args.max_rows} rows by the "
@@ -454,6 +455,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"SQL: {ans.sql}", file=sys.stderr)
     if args.format == "csv":
         print(output.format_csv(columns, rows))
+    elif args.format == "markdown":
+        print(output.format_markdown(columns, rows))
     else:
         print(output.format_json(columns, rows))
     return 0

@@ -26,7 +26,7 @@ nl2sql-analyst/
 │   ├── llm.py           # LLM client (OpenAI-compatible) + offline rule-based fallback
 │   ├── generator.py     # orchestrates NL question -> SQL
 │   ├── runner.py        # read-only, guarded SQL execution
-│   ├── output.py        # table / CSV / JSON result formatters
+│   ├── output.py        # table / CSV / JSON / Markdown result formatters
 │   ├── catalog.py       # pairs each offline rule with an example question
 │   ├── cache.py         # on-disk reuse of SQL the LLM backend already wrote
 │   ├── cli.py           # `nl2sql ask` / `explain` / `rules` / `schema`
@@ -190,6 +190,15 @@ own rule; the customer one has none yet, so it is declined, and
 `precision.jsonl` records it, along with "at least $1,000 in sales" (a
 threshold, not a ranking) and the bottom products *by units*.
 
+A fourth guard, `_WEEK_WINDOW_ONLY`, covers the window axis. The
+moving-average rule's SQL is fixed at a 7-day frame over daily revenue, but its
+matcher accepted any "moving average", so "show the 30-day moving average" and
+"a 3-month rolling average" came back as the 7-day series. The rule now declines
+any other window length, a coarser series ("monthly", "weekly revenue") and any
+period scope, while "a rolling weekly average" and "the 1-week rolling average"
+still reach it. `tests/test_moving_average_window.py` pins both sides, and
+`precision.jsonl` records four declined phrasings.
+
 The period guard was first applied only to the whole-table totals, but the same
 failure reached further: the all-time leaderboards and breakdowns (top
 customers, top products by revenue, best-selling product, average order value,
@@ -244,7 +253,7 @@ figure they cannot contribute to; the denominator is returned as its own column
 so the percentage can be re-derived from what is printed. This rule is
 registered ahead of the revenue-share rule, which would otherwise answer "what
 share of customers bought from each category" with revenue percentages.
-Also here: the most frequent customers (ranked by order count rather than spend, cut at `RANK() <= 10` instead of `LIMIT 10` so every customer tied for tenth place is kept; registered ahead of the spend leaderboard, which used to answer "top customers by number of orders" with a spend ranking, and it declines "fewest", year-scoped and per-region phrasings); order volume by month (orders and revenue per calendar month, counting orders rather than line items by totalling items per order in a derived table first; it declines year- and window-scoped phrasings rather than answer them with every month on record); the busiest calendar days (the ten dates with the most orders, ranked with `RANK()` so tied days visibly share a rank instead of an arbitrary tie-break posing as a ranking; it declines "busiest day of the week" and year-scoped phrasings rather than answer them with all-time dates); units sold by category (volume rather than dollars: `SUM(quantity)` plus `COUNT(DISTINCT order_id)`, since counting rows would count line items as orders); the order-value distribution — a `CASE` ladder over each order's total (computed once in a CTE, since an order's value exists only as an aggregate), reporting orders, share of orders and revenue per band; categories whose revenue beats the mean (a scalar subquery
+Also here: the most frequent customers (ranked by order count rather than spend, cut at `RANK() <= 10` instead of `LIMIT 10` so every customer tied for tenth place is kept; registered ahead of the spend leaderboard, which used to answer "top customers by number of orders" with a spend ranking, and it declines "fewest", year-scoped and per-region phrasings); order volume by month (orders and revenue per calendar month, counting orders rather than line items by totalling items per order in a derived table first; it declines year- and window-scoped phrasings rather than answer them with every month on record); revenue by week (orders and revenue per calendar week, each week labelled by the Monday that starts it via `date(order_date, '-6 days', 'weekday 1')` rather than `strftime('%W')`, whose week number restarts every 1 January and would split a week that straddles New Year; a week with no orders has no row, and the first and last weeks can be partial, which on the sample data makes the final row a single day; it declines year-scoped, per-region and summary phrasings such as "average weekly revenue" or "best week"); the busiest calendar days (the ten dates with the most orders, ranked with `RANK()` so tied days visibly share a rank instead of an arbitrary tie-break posing as a ranking; it declines "busiest day of the week" and year-scoped phrasings rather than answer them with all-time dates); units sold by category (volume rather than dollars: `SUM(quantity)` plus `COUNT(DISTINCT order_id)`, since counting rows would count line items as orders); the order-value distribution — a `CASE` ladder over each order's total (computed once in a CTE, since an order's value exists only as an aggregate), reporting orders, share of orders and revenue per band; categories whose revenue beats the mean (a scalar subquery
 in `WHERE`); revenue by price tier — fixed-threshold `CASE` *banding* of a
 continuous variable, the complement of the `NTILE` spend quartiles below: bands
 have fixed, meaningful boundaries whose populations move with the data, while
@@ -315,7 +324,8 @@ Every other rule aggregates rows away; this one surfaces the specific outliers
 an aggregate points at — a spike in a monthly total is usually one or two
 unusually large orders, and this is the query that finds them.
 
-**Customer behavior (RFM-style)** — top 5 customers by spend; repeat customers;
+**Customer behavior (RFM-style)** — top 5 customers by spend; repeat customers and their mirror image, one-time
+(single-order) customers;
 average revenue per customer, overall and by customer region (the grouped
 form is registered ahead of the global one so "ARPU by region" is not answered
 with a single figure); average customer lifespan; at-risk (lapsed)
@@ -343,9 +353,14 @@ the output is reproducible rather than drifting by a day every day. It also
 carries the honest reading of this particular result: on the sample data all five
 never-buyers signed up within 90 days of the last order, so not one of them has
 been dormant long enough to even meet the at-risk rule's own threshold. The
-matcher requires the explicit word "never", which leaves the ambiguous phrasings
-("customers with no orders" — none *ever*, or none *lately*?) with the at-risk
-rule that owns the period-scoped reading.
+matcher also takes the "no orders" phrasings ("customers with no orders",
+"customers without any orders"), but only when nothing qualifies them: "no
+orders" is ambiguous in a way "never" is not — none *ever*, or none *lately*? —
+so that alternative declines any named window ("in the last 90 days" stays with
+the at-risk rule; "in 2024" declines), a window bounded by a connective ("since
+March", "within", "recently"), and any per-group breakdown. With no window
+named, "no orders" can only mean none at all, which is what `NOT EXISTS`
+computes. `tests/test_no_orders_phrasing.py` pins both sides.
 Also here: the repeat purchase rate per product — of the customers who ever
 bought a product, the share who came back and bought it again. This is the
 product-level counterpart of the repeat-customer count, and it measures
@@ -552,6 +567,16 @@ python -m nl2sql.cli ask "Show revenue by category" --format csv > revenue.csv
 python -m nl2sql.cli ask "Show revenue by region" --format json > revenue.json
 ```
 
+`--format markdown` writes a GitHub-flavored pipe table, ready to paste into a
+pull request, an issue or a written report. Numeric columns are right-aligned;
+a `|` inside a value is escaped so it cannot split a cell. It is a presentation
+format rather than a lossless one (a newline inside a value becomes a space), so
+use CSV or JSON for anything a program will read back:
+
+```bash
+python -m nl2sql.cli ask "Show revenue by category" --format markdown
+```
+
 Every format is still bounded by the `--max-rows` safety cap (default 1000).
 A capped result is *flagged*, not silently shortened: `runner` fetches one row
 past the cap purely to learn whether more existed, and the CLI writes a warning
@@ -565,28 +590,28 @@ complete is worse than one that admits it is partial.
 SQL was produced, without executing anything.
 
 ```bash
-python -m nl2sql.cli explain "How many customers have never ordered?"
+python -m nl2sql.cli explain "What is the average order value by region?"
 ```
 
 ```
-Question: How many customers have never ordered?
+Question: What is the average order value by region?
 Backend:  offline
 
-Matched offline rule #27: customers?\b[^?]*\bnever\b[^?]*\b(?:order(?:ed)?|bought|buy|purchased?)\b|...
+Matched offline rule #28: \A(?!...).*(average|avg).*order value.*region
 Also matched (shadowed, in catalog order):
-  #29: \A(?!...).*how many (?:customers|users)
+  #29: \A(?!...).*(average|avg).*order value
 
 SQL (not executed):
-  SELECT c.id AS customer_id, c.name AS name, c.signup_date AS signup_date, ... WHERE NOT EXISTS (...)
+  SELECT c.region, ROUND(AVG(order_total), 2) AS avg_order_value FROM ( ... ) GROUP BY c.region ...
 
 Safety: passes the read-only validator.
 ```
 
 (Patterns and SQL abbreviated here for width; the command prints them in full.)
-That shadowed line is the whole point of the command: the never-ordered rule and
-the broad customer counter both match this question, and only their registration
-order decides whether the answer is the five customers who never bought or the
-120 rows in the `customers` table.
+That shadowed line is the whole point of the command: the per-region rule and
+the overall average both match this question, and only their registration order
+decides whether the answer is four regional averages or one company-wide figure
+that silently drops the grouping.
 
 Two things it is good for:
 
@@ -844,7 +869,7 @@ matches the gold result set).
 
 ```
 $ python evals/evaluate.py
-Evaluated 68 questions  |  execution accuracy: 68/68 (100%)  [offline backend]
+Evaluated 70 questions  |  execution accuracy: 70/70 (100%)  [offline backend]
 ```
 
 Run it against the LLM backend with `--llm` to benchmark a model.
@@ -886,8 +911,8 @@ python evals/evaluate.py --json eval-report.json
 ```json
 {
   "backend": "offline",
-  "total": 68,
-  "passed": 68,
+  "total": 70,
+  "passed": 70,
   "execution_accuracy": 1.0,
   "questions": [
     {
@@ -967,20 +992,20 @@ A record may instead carry a `known_gap` — a phrasing the catalog does *not*
 reach today, with the reason:
 
 ```json
-{"canonical": "Which customers have never placed an order?", "paraphrase": "Show customers with no orders.",
- "known_gap": "the rule requires the explicit word 'never'; a bare 'no orders' also reads as 'none in the window', which the at-risk rule owns"}
+{"canonical": "What is the best-selling product in each category?", "paraphrase": "Within each category, which product sold the most units?",
+ "known_gap": "the rule needs a top/best word adjacent to 'product'; 'sold the most units' carries the same meaning with none of that vocabulary"}
 ```
 
 Known gaps are recorded rather than left out. A set assembled only from
 phrasings that already work would measure nothing about the matcher's reach, and
 would quietly reward narrowing a rule. They are reported but do not fail the
 run, and they are excluded from the ratio's denominator, so documenting a gap
-can never improve the headline. The set currently holds **92 gating pairs and
-4 known gaps**:
+can never improve the headline. The set currently holds **100 gating pairs and
+2 known gaps**:
 
 ```
-Paraphrase robustness: 92/92 rephrasings route to the canonical rule
-  Known gaps (not gating): 4
+Paraphrase robustness: 100/100 rephrasings route to the canonical rule
+  Known gaps (not gating): 2
 ```
 
 Every rule the gold set reaches carries at least one rephrasing, and
@@ -1013,15 +1038,15 @@ That is not a hypothetical here. The harness measures it and prints it under the
 other two checks:
 
 ```
-Gold independence: 65/68 gold queries are written independently of the rule they test
+Gold independence: 67/70 gold queries are written independently of the rule they test
   Self-comparing (not gating): 3 — these prove the SQL runs, not that it answers the question
-    [COPY] rule #29: How many customers do we have?
-    [COPY] rule #55: How many orders do we have?
-    [COPY] rule #57: How many products are in the catalog?
+    [COPY] rule #36: How many customers do we have?
+    [COPY] rule #67: How many orders do we have?
+    [COPY] rule #69: How many products are in the catalog?
 ```
 
 So three rows of the 100% above are still self-referential, and the honest
-reading of the headline is "68/68, of which 65 are real comparisons". Publishing
+reading of the headline is "70/70, of which 67 are real comparisons". Publishing
 that number is the point: an eval set is a claim about a system, and a claim
 nobody has audited for tautologies is worth less than a smaller one that has
 been.
@@ -1035,7 +1060,7 @@ answer by a different route: restating `COUNT(*) FROM products` as
 second opinion, which raises the ratio while proving nothing.
 
 That is exactly what the three remaining rows are, and it is why this number
-stops at 65/68 rather than climbing to 68/68. "How many rows are in this table"
+stops at 67/70 rather than climbing to 70/70. "How many rows are in this table"
 has one honest formulation; the second one needed to clear the comparison would
 be the same query wearing a different function name, and the two could not
 disagree about a primary key however wrong the rule became. The backlog is at
@@ -1108,17 +1133,17 @@ So the harness also reports, for every gold question, every rule it matches
 rather than only the winner:
 
 ```
-Catalog shadowing: 57/68 gold questions match exactly one rule
+Catalog shadowing: 59/70 gold questions match exactly one rule
   Order-dependent (not gating): 11 — these reach the right rule only because it is registered first
     [SHADOWED] Show revenue by region and category.
-        also matched by rule #21: Show revenue by category
-        also matched by rule #42: Show revenue by region
+        also matched by rule #26: Show revenue by category
+        also matched by rule #49: Show revenue by region
     [SHADOWED] How much revenue comes from new vs returning customers?
-        also matched by rule #40: How many repeat customers are there?
-        also matched by rule #54: What is the total revenue?
+        also matched by rule #47: How many repeat customers are there?
+        also matched by rule #65: What is the total revenue?
 ```
 
-Eleven of the sixty-eight are decided this way, and **none of them is a bug**. In
+Eleven of the sixty-nine are decided this way, and **none of them is a bug**. In
 every case the answering rule's pattern is strictly more demanding than the ones
 behind it — "average order value *by region*" ahead of "average order value",
 "revenue by category *with a total row*" ahead of "revenue by category" — which
@@ -1168,7 +1193,7 @@ Two details decide whether the reported accuracy is meaningful:
   have?") order is meaningless and rows are compared as a set. For a *ranking*
   ("the top 5 customers by spend") or a *sequence* ("revenue by month"), the
   right rows in the wrong order are a wrong answer, so those rows set
-  `"ordered": true` and are compared as returned. 52 of the 68 gold questions
+  `"ordered": true` and are compared as returned. 53 of the 70 gold questions
   are order-sensitive.
 
 The flag is a judgment about the question, not a mechanical "does the gold SQL
