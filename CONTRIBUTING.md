@@ -85,6 +85,20 @@ Then:
    Neither guard touches a rule that *does* group or filter: those are
    registered earlier and win before the catch-alls are consulted.
 
+   A one-row rule should carry `_WHOLE_TABLE_ONLY` as well. It declines the
+   grouped question that has no "by" in it: "which region has the highest
+   average order value?". Do not put it on a rule that returns a list, since
+   "which customers ..." is what a list rule answers;
+   `tests/test_whole_table_guard.py` fails if a guarded rule returns more than
+   one row, and its `GUARDED_RULE_COUNT` needs bumping when you add one.
+
+   **If the SQL filters on one region or category** (`WHERE c.region =
+   'West'`), it is the first rule that does. Today a question naming one of
+   those values is declined before any rule is consulted
+   (`nl2sql.rules.named_value`), because no rule could answer it.
+   `tests/test_value_filter_guard.py` fails as soon as a rule's SQL contains
+   one of the values, and that check has to be narrowed in the same change.
+
 4. **Add exactly one row** to `evals/gold.jsonl`:
    `{"question": ..., "sql": ..., "ordered": ...}`. Set `ordered` to `true` when
    the row order is part of the answer — a ranking ("top 5 customers") or a

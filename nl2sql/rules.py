@@ -133,6 +133,114 @@ _GROUPED = (
 #: nearest-question suggestions, instead of a total wearing a breakdown's label.
 _UNGROUPED_ONLY = rf"\A(?!.*(?:{_GROUPED}))"
 
+#: A question whose *subject* is one member of a grouping: "which region has
+#: the highest average order value?", "what month had the most orders?". Used
+#: only as the body of :data:`_WHOLE_TABLE_ONLY`.
+#:
+#: The optional "of the/our" covers "which of our regions ...". An adjective
+#: between the question word and the dimension ("which sales region") is not
+#: recognised. That is a known limit rather than an oversight: allowing an
+#: arbitrary word there would also catch "what total revenue ...", which is
+#: the question several of the guarded rules exist to answer.
+_PICKS_A_GROUP = (
+    r"\b(?:which|what)\s+(?:of\s+(?:the|our)\s+)?"
+    r"(?:regions?|categor(?:y|ies)|months?|quarters?|years?|weeks?|days?"
+    r"|products?|customers?|segments?|tiers?)\b"
+)
+
+#: Prefix for a rule whose SQL returns one figure for the whole table, e.g.
+#: ``SELECT ROUND(AVG(order_total), 2) AS average_order_value``.
+#:
+#: The fifth guard of the family, and the closest relative of
+#: :data:`_UNGROUPED_ONLY`. That guard recognises a breakdown by its
+#: preposition ("by region", "in each month"). A question can ask for a
+#: per-group comparison without one, by naming the grouping as its subject:
+#: "which region has the highest average order value?". That used to match the
+#: average-order-value rule on the words "average order value" and come back as
+#: the single all-orders figure: one number, correctly labelled, that does not
+#: name a region at all.
+#:
+#: It is a separate constant, not a fourth alternative inside :data:`_GROUPED`,
+#: because :data:`_UNGROUPED_ONLY` also guards rules that return a *list* of
+#: customers ("which customers placed the most orders?", "which customers have
+#: never placed an order?"). For those, "which customers" is exactly the
+#: question the rule answers. Only a rule that returns a single figure can be
+#: sure a "which <group>" question is not its own, so this prefix belongs on
+#: one-row rules only; ``tests/test_whole_table_guard.py`` runs every rule
+#: carrying it against the sample database and fails if one returns more than
+#: one row.
+#:
+#: Comparisons the catalog *does* implement are unaffected, for the same reason
+#: as with the sibling guards: "which region has the most customers?" and
+#: "which month had the highest revenue?" are matched by rules registered
+#: earlier. What changes is only the fall-through, which now raises
+#: ``NoRuleMatchError`` and gets the CLI's nearest-question suggestions.
+_WHOLE_TABLE_ONLY = rf"\A(?!.*{_PICKS_A_GROUP})"
+
+#: The values of the two categorical columns in the sample schema,
+#: ``customers.region`` and ``products.category``, keyed by column name. They
+#: mirror ``REGIONS`` and ``CATEGORIES`` in ``scripts/build_sample_db.py``;
+#: ``tests/test_value_filter_guard.py`` compares this against the built
+#: database, so the two cannot drift apart unnoticed.
+DIMENSION_VALUES: dict[str, tuple[str, ...]] = {
+    "region": ("North", "South", "East", "West"),
+    "category": ("Electronics", "Home", "Office", "Fitness"),
+}
+
+#: One of :data:`DIMENSION_VALUES` used as a word in a question. Each column is
+#: a named group, so a match reports which column the value belongs to. A
+#: region may carry "-ern" ("the northern region"). The word boundaries keep
+#: "lowest" from reading as "West" and "at least" from reading as "East".
+_NAMED_VALUE = re.compile(
+    r"\b(?:(?P<region>"
+    + "|".join(DIMENSION_VALUES["region"])
+    + r")(?:ern)?|(?P<category>"
+    + "|".join(DIMENSION_VALUES["category"])
+    + r"))\b",
+    re.I,
+)
+
+
+def named_value(question: str) -> tuple[str, str] | None:
+    """Return the ``(column, value)`` a question names, or ``None``.
+
+    "What is the total revenue in the West?" returns ``("region", "West")``.
+    The value comes back in the spelling the database stores, whatever case the
+    question used.
+
+    This is the sixth guard of the family and the only one that is not a
+    per-rule prefix. Every SQL string in the catalog aggregates over all
+    regions and all categories; none has a ``WHERE region = ...``. A question
+    that names one value therefore cannot be answered by *any* rule, yet it
+    used to match whichever rule recognised the rest of its words: "total
+    revenue in the West" returned the all-store total, and "how many customers
+    are in the North region?" returned every customer. Both are plausible,
+    correctly labelled figures for a different question.
+
+    Because the reason applies to the whole catalog, the check runs once per
+    question in :meth:`nl2sql.llm.OfflineBackend.matching_rule_indexes`. A
+    prefix on each of seventy patterns would be seventy chances to leave one
+    out, and would put this word list into every pattern that ``nl2sql rules``
+    prints and searches.
+
+    ``tests/test_value_filter_guard.py`` fails if a rule's SQL ever contains
+    one of these values as a literal. That is the signal that a rule now
+    filters on a value, and that this blanket check has to become a per-rule
+    one.
+
+    Known limits: product and customer names are not covered, and a value used
+    as an ordinary word ("customers who work from home") is declined too.
+    Declining is the safe direction, since the CLI then offers the nearest
+    questions the catalog does answer.
+    """
+    match = _NAMED_VALUE.search(question)
+    if match is None or match.lastgroup is None:
+        return None
+    column = match.lastgroup
+    spelled = match.group(column).lower()
+    value = next(v for v in DIMENSION_VALUES[column] if v.lower() == spelled)
+    return column, value
+
 #: Words that invert a ranking: the question wants the *low* end of a list.
 #: Used only as the body of :data:`_DESCENDING_ONLY`.
 _ASCENDING_RANK = r"\b(?:bottom|worst|least|lowest|fewest|smallest|weakest)\b"
@@ -443,8 +551,23 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
             ORDER BY customers_acquired DESC, category
             """,
         ),
+        # Monthly sales for the pinned year, in either word order: "total
+        # sales by month in 2024" and "break the 2024 total sales down by
+        # month". Two details are deliberate:
+        #
+        # * The year is required by a lookahead, not by position. The old
+        #   pattern wanted "2024" *after* the phrase, so the same question with
+        #   the year first matched nothing.
+        # * The inverted order needs its leading "break". Without that word,
+        #   "are total sales down by month?" asks whether sales fell, and a
+        #   twelve-row series does not answer a yes/no question.
         (
-            re.compile(_PINNED_YEAR_ONLY + r".*total sales by month.*2024", re.I),
+            re.compile(
+                _PINNED_YEAR_ONLY + r"(?=.*\b2024\b).*"
+                r"(?:total sales by month"
+                r"|\bbreak\b.*total sales down by month)",
+                re.I,
+            ),
             """
             SELECT strftime('%Y-%m', o.order_date) AS month,
                    ROUND(SUM(oi.quantity * oi.unit_price), 2) AS revenue
@@ -1169,11 +1292,17 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
         # "total revenue" and top-spenders rules so a per-customer question is
         # not shadowed by them.
         (
+            # Guarded by _WHOLE_TABLE_ONLY: one figure for every customer, so
+            # "which category has the highest revenue per customer?" is not a
+            # question it can answer. The alternation is wrapped in a group so
+            # the lookahead applies to all four alternatives, not just the
+            # first.
             re.compile(
-                r"\barpu\b|"
+                _WHOLE_TABLE_ONLY
+                + r".*(?:\barpu\b|"
                 r"(average|avg|mean).*(revenue|spend|sales).*per\s+customer|"
                 r"(revenue|spend|sales)\s+per\s+customer|"
-                r"per[- ]customer\s+(revenue|spend|sales)",
+                r"per[- ]customer\s+(revenue|spend|sales))",
                 re.I,
             ),
             """
@@ -1261,6 +1390,80 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
             ORDER BY r.order_rank, c.id
             """,
         ),
+        # Above-average spenders -- every customer whose lifetime spend is
+        # higher than the average customer's. This is the customer-level
+        # sibling of the above-average-categories rule further down and uses
+        # the same idiom: a CTE totals spend per customer, and a scalar
+        # subquery over that same CTE supplies the mean the WHERE clause
+        # compares against. The mean cannot be taken in the same SELECT as the
+        # per-customer SUM (an aggregate of an aggregate), which is why the
+        # rollup has to be a named step.
+        #
+        # "The average customer" means the average *paying* customer: the
+        # INNER JOINs drop the customers who never ordered, the same
+        # denominator the ARPU rule uses, so the threshold here is the ARPU
+        # figure that rule reports. Counting never-buyers as zero would lower
+        # the bar and let more customers through; either definition is
+        # defensible, and matching ARPU keeps the two answers consistent.
+        #
+        # The result is a filter, not a leaderboard: no LIMIT, so it returns
+        # every qualifying customer (a little under half of them -- spend is
+        # right-skewed, so fewer customers sit above the mean than below it).
+        # customer_id is returned because names are not unique in the sample
+        # data, and above_average_by shows the margin so a customer who clears
+        # the bar by a few dollars is not read the same as one who doubles it.
+        #
+        # Registered ahead of the top-5 leaderboard below: its
+        # ``customers ... spent`` alternative used to match "which customers
+        # spent more than the average customer?" and answer with the five
+        # biggest spenders -- a correctly labelled list that leaves out most of the
+        # customers the question asked for.
+        #
+        # Three positive lookaheads, because the three ingredients arrive in
+        # any order: a customer word, a spend word, and an above-type word
+        # leading up to "average". The negative lookahead after _UNSCOPED_ONLY
+        # declines the neighbouring questions this SQL would answer wrongly:
+        # a count or share ("how many customers ..."), an average taken within
+        # a group or per order ("... than the average for their region"), and
+        # a negation ("did not spend more than average").
+        (
+            re.compile(
+                _UNSCOPED_ONLY
+                + r"(?!.*(?:\b(?:how\s+many|number\s+of|count\s+of|percent(?:age)?"
+                r"|share|proportion|fraction"
+                r"|regions?|regional|categor(?:y|ies)|products?"
+                r"|months?|quarters?|years?|weeks?|days?|orders?|baskets?"
+                r"|not?|never)\b|n't\b))"
+                r"(?=.*\b(?:customers?|buyers?|shoppers?|spenders?)\b)"
+                r"(?=.*\b(?:spen[dt](?:s|ing|ers?)?|revenue|lifetime\s+value)\b)"
+                r"(?=.*\b(?:above|over|more\s+than|greater\s+than|higher\s+than"
+                r"|exceed(?:s|ed|ing)?|beat(?:s|ing)?)[-\s]+(?:the\s+)?"
+                r"(?:\w+\s+){0,2}?(?:average|mean)\b)",
+                re.I,
+            ),
+            """
+            WITH customer_spend AS (
+                SELECT c.id AS customer_id,
+                       c.name AS customer,
+                       c.region AS region,
+                       ROUND(SUM(oi.quantity * oi.unit_price), 2) AS total_spent
+                FROM customers c
+                JOIN orders o ON o.customer_id = c.id
+                JOIN order_items oi ON oi.order_id = o.id
+                GROUP BY c.id, c.name, c.region
+            )
+            SELECT customer_id,
+                   customer,
+                   region,
+                   total_spent,
+                   ROUND(
+                       total_spent - (SELECT AVG(total_spent) FROM customer_spend), 2
+                   ) AS above_average_by
+            FROM customer_spend
+            WHERE total_spent > (SELECT AVG(total_spent) FROM customer_spend)
+            ORDER BY total_spent DESC, customer_id
+            """,
+        ),
         # "Biggest"/"largest customer" is ranked by spend here, not by order
         # count: this schema has no size attribute for a customer, so revenue
         # is the only thing the superlative can mean. The count is left
@@ -1280,11 +1483,21 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
         # _UNSCOPED_ONLY prefix declines "which customers spent the most in
         # 2023?", which used to return the all-time leaderboard: the SQL has
         # no date filter, so the year was silently dropped.
+        #
+        # The inline lookahead declines a comparison against a threshold:
+        # "which customers spent less than the average?" and "which customers
+        # spent over $1000?" both contain ``customers ... spent`` and used to
+        # come back as this leaderboard. A ranking has no threshold in it, so
+        # any of these words means the question is a filter. The one such
+        # filter the catalog implements (above-average spenders) is registered
+        # just above and has already matched by the time this rule is tried.
         (
             re.compile(
                 _UNSCOPED_ONLY
                 + _DESCENDING_ONLY
-                + r".*(?:customers?\b.*\bspent|"
+                + r"(?!.*\b(?:average|avg|mean|median|more\s+than|less\s+than"
+                r"|above|below|over|under|exceed(?:s|ed|ing)?)\b)"
+                r".*(?:customers?\b.*\bspent|"
                 r"\b(?:top|biggest|largest|highest[-\s]?spending)\s+"
                 r"(?:\d+\s+|five\s+)?customers?\b)",
                 re.I,
@@ -1767,8 +1980,19 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
         # period-scoped phrasing ("... in 2023", "... this quarter") would
         # otherwise be answered with the all-time figure. See
         # :data:`_UNSCOPED_ONLY`.
+        # Guarded by _UNGROUPED_ONLY and _WHOLE_TABLE_ONLY as well: the SQL
+        # returns one figure, so "average order value by category" and "which
+        # customer has the highest average order value?" would otherwise both
+        # be answered with the all-orders average. The by-month and by-region
+        # breakdowns have their own rules, registered above this one.
         (
-            re.compile(_UNSCOPED_ONLY + r".*(average|avg).*order value", re.I),
+            re.compile(
+                _UNSCOPED_ONLY
+                + _UNGROUPED_ONLY
+                + _WHOLE_TABLE_ONLY
+                + r".*(average|avg).*order value",
+                re.I,
+            ),
             """
             SELECT ROUND(AVG(order_total), 2) AS average_order_value
             FROM (
@@ -1804,8 +2028,13 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
         # otherwise be answered with the all-time figure. See
         # :data:`_UNSCOPED_ONLY`.
         (
+            # Also _UNGROUPED_ONLY and _WHOLE_TABLE_ONLY: one median for
+            # every order, so "median order value by region" and "which region
+            # has the highest median order value?" are declined.
             re.compile(
                 _UNSCOPED_ONLY
+                + _UNGROUPED_ONLY
+                + _WHOLE_TABLE_ONLY
                 + r".*(?:median\s+(order\s+(value|total)|basket)|"
                 r"order\s+(value|total).*median|"
                 r"median\s+(value|total|amount)\s+of\s+(an?|each|the)\s+orders?\b)",
@@ -1848,8 +2077,15 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
         # otherwise be answered with the all-time figure. See
         # :data:`_UNSCOPED_ONLY`.
         (
+            # Also _UNGROUPED_ONLY and _WHOLE_TABLE_ONLY: one mean for
+            # every order, so "items per order by category" and "which
+            # customer has the most items per order?" are declined. "per
+            # order" is not a grouping phrase to _GROUPED, so the rule's own
+            # wording still passes.
             re.compile(
                 _UNSCOPED_ONLY
+                + _UNGROUPED_ONLY
+                + _WHOLE_TABLE_ONLY
                 + r".*(?:(average|avg|mean)\s+(number\s+of\s+)?(items?|units?)"
                 r"\s+per\s+order|"
                 r"(items?|units?)\s+per\s+order|"
@@ -2356,13 +2592,18 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
         # phrasings, which no other rule uses, so it neither shadows nor is
         # shadowed by the customer-count or repeat-customer rules.
         (
+            # Guarded by _WHOLE_TABLE_ONLY: one average across every
+            # customer, so "which region has the longest customer lifespan?"
+            # is declined. The alternation is wrapped so the lookahead covers
+            # every alternative.
             re.compile(
-                r"customer\s+(lifespan|tenure|lifetime)|"
+                _WHOLE_TABLE_ONLY
+                + r".*(?:customer\s+(lifespan|tenure|lifetime)|"
                 r"(lifespan|tenure)\s+of\s+(a\s+|the\s+)?customers?|"
                 r"how\s+long\s+.*customers?\s+(stay|remain|are)\s+active|"
                 r"average\s+(active\s+)?(customer\s+)?lifespan|"
                 r"days\s+between\s+(a\s+)?customers?['’]?s?\s+"
-                r"first\s+and\s+last\s+order",
+                r"first\s+and\s+last\s+order)",
                 re.I,
             ),
             """
@@ -2553,7 +2794,9 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
             """,
         ),
         (
-            re.compile(r"(repeat|returning) customers", re.I),
+            # Guarded by _WHOLE_TABLE_ONLY: this is one count, so "which
+            # region has the most repeat customers?" is declined.
+            re.compile(_WHOLE_TABLE_ONLY + r".*(repeat|returning) customers", re.I),
             """
             SELECT COUNT(*) AS repeat_customers
             FROM (
@@ -3147,12 +3390,17 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
         # none of which any other rule uses, so it neither shadows nor is
         # shadowed by the customer-lifespan or broad order-count rules.
         (
+            # Guarded by _WHOLE_TABLE_ONLY: one mean gap across every repeat
+            # purchase, so "which customer has the shortest time between
+            # orders?" is declined. The alternation is wrapped so the
+            # lookahead covers every alternative.
             re.compile(
-                r"(time|days?|gap|interval)\s+between\s+(orders|purchases)|"
+                _WHOLE_TABLE_ONLY
+                + r".*(?:(time|days?|gap|interval)\s+between\s+(orders|purchases)|"
                 r"between\s+(consecutive\s+)?(orders|purchases)|"
                 r"(order|purchase|reorder|repurchase)\s+"
                 r"(cadence|frequency|interval)|"
-                r"how\s+(often|frequently)\s+.*(order|purchase)",
+                r"how\s+(often|frequently)\s+.*(order|purchase))",
                 re.I,
             ),
             """
@@ -3304,7 +3552,10 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
         # period-scoped or grouped question lands on, and every one of them
         # collapses a whole table to a single row with no date filter and no
         # GROUP BY. See those two constants for why declining beats
-        # answering there.
+        # answering there. The revenue, order and product totals carry
+        # _WHOLE_TABLE_ONLY too, for "which quarter had the highest total
+        # sales?" and its kin, which name the grouping as their subject
+        # instead of after a "by".
         # "Sales" is treated as a synonym for "revenue" here. Elsewhere in
         # the catalog the two already alternate freely ("revenue|sales"); this
         # rule was the exception, so "what are our total sales?" fell through
@@ -3316,6 +3567,7 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
             re.compile(
                 _UNSCOPED_ONLY
                 + _UNGROUPED_ONLY
+                + _WHOLE_TABLE_ONLY
                 + r".*(?:(?:total|overall)\s+(?:revenue|sales)"
                 + r"|how much\s+(?:revenue|sales))",
                 re.I,
@@ -3329,6 +3581,7 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
             re.compile(
                 _UNSCOPED_ONLY
                 + _UNGROUPED_ONLY
+                + _WHOLE_TABLE_ONLY
                 + r".*(?:how many orders|number of orders|total orders"
                 r"|order count)",
                 re.I,
@@ -3380,6 +3633,7 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
             re.compile(
                 _UNSCOPED_ONLY
                 + _UNGROUPED_ONLY
+                + _WHOLE_TABLE_ONLY
                 + r".*(?:how many products|number of products|product count"
                 r"|products in (?:the )?catalog)",
                 re.I,

@@ -61,7 +61,15 @@ jobs:
         # It guards itself with `importorskip`, which means the alternative is
         # not a failing job but a silently skipped one — an HTTP surface nobody
         # tests, reported as green.
-        run: pip install pytest "fastapi>=0.110" "httpx>=0.27"
+        #
+        # The opentelemetry-api cap is a workaround, not a preference. fastapi
+        # 0.162.5 depends on it and calls `get_logger(name, version, ...)`
+        # positionally; 1.46.0 made `version` keyword-only, so every request
+        # through the app raises TypeError and the whole of test_api.py fails
+        # on a fresh install. Remove the cap once a fastapi release works with
+        # 1.46. `tests/test_dependency_caps.py` keeps this line, pyproject.toml
+        # and requirements.txt on the same cap.
+        run: pip install pytest "fastapi>=0.110" "httpx>=0.27" "opentelemetry-api<1.46"
       - name: Build sample database
         run: python scripts/build_sample_db.py
       - name: Run tests

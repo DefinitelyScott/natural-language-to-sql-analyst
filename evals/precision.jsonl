@@ -53,3 +53,25 @@
 {"question": "Show weekly revenue in 2024.", "reason": "year-scoped; the weekly-revenue rule covers every week on record and must decline rather than ignore the year"}
 {"question": "What is the average weekly revenue?", "reason": "a single summary of the weekly series, not the series itself; the weekly-revenue rule returns one row per week"}
 {"question": "Which week had the highest revenue?", "reason": "asks for the top week, not every week; no rule ranks weeks"}
+{"question": "Which customer has the highest average order value?", "reason": "names the grouping as its subject; the average-order-value rule returns one all-orders figure and no rule computes it per customer"}
+{"question": "Which category has the highest average order value?", "reason": "same shape; average order value is broken down by region and by month only"}
+{"question": "Which region has the highest median order value?", "reason": "the median rule returns one figure for every order; no rule computes a median per region"}
+{"question": "Which customer has the most items per order?", "reason": "the items-per-order rule returns one mean for every order"}
+{"question": "Which category has the highest number of orders?", "reason": "a which-group phrasing of orders by category, which no rule counts; must not fall through to the order total"}
+{"question": "Which category has the highest revenue per customer?", "reason": "ARPU is computed overall and by region; no rule computes it per category"}
+{"question": "Which region has the longest customer lifespan?", "reason": "the lifespan rule returns one average across every customer"}
+{"question": "Which customer has the shortest time between orders?", "reason": "the time-between-orders rule returns one mean gap across every repeat purchase"}
+{"question": "Which region has the most repeat customers?", "reason": "the repeat-customer rule returns one count; no rule splits it by region"}
+{"question": "What is the average order value by category?", "reason": "average order value is broken down by region and by month only; must not fall through to the all-orders average"}
+{"question": "What is the median order value by region?", "reason": "no rule computes a median per region; must not fall through to the single median"}
+{"question": "What is the average number of items per order by category?", "reason": "no rule computes items per order per category; must not fall through to the single mean"}
+{"question": "What is the total revenue in the West?", "reason": "names one region; no rule filters on a region, so any match would return the all-store total"}
+{"question": "How many customers are in the North region?", "reason": "names one region; must not fall through to the count of every customer"}
+{"question": "What is the average order value in the West?", "reason": "names one region; the by-region breakdown exists, but no rule returns one region's figure"}
+{"question": "What is the best selling product in Electronics?", "reason": "names one category; the best-seller rule ranks the whole catalog"}
+{"question": "Who are the top 5 customers in the East?", "reason": "names one region; the leaderboard ranks customers from every region"}
+{"question": "Show revenue by category in the South region.", "reason": "a breakdown filtered to one region; the revenue-by-category rule covers all regions"}
+{"question": "Which customers spent less than the average customer?", "reason": "below-average filter; the catalog only implements the above-average one, and the top-customers leaderboard must not answer a comparison"}
+{"question": "Which customers spent over $1000?", "reason": "fixed-amount threshold; no rule filters on a dollar figure, and the top-customers leaderboard must not answer with its five rows"}
+{"question": "Which customers spent more than the average for their region?", "reason": "average taken within each region; the above-average rule compares against one company-wide mean"}
+{"question": "How many customers spent more than the average?", "reason": "asks for a count; the above-average rule returns the list of customers, not how many there are"}

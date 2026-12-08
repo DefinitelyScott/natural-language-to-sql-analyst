@@ -4173,3 +4173,172 @@ def test_basket_size_rule_accepts_items_in_an_average_order(question):
 def test_inverted_phrasings_do_not_over_reach(question):
     with pytest.raises(NoRuleMatchError):
         OfflineBackend().to_sql(question, schema="")
+
+
+# --- Both word orders for monthly sales in the pinned year -----------------
+#
+# "Break the 2024 total sales down by month." was a documented `known_gap` in
+# evals/paraphrases.jsonl: the rule wanted the literal phrase "total sales by
+# month" with the year after it. These tests pin the widened routing and the
+# near-miss phrasings it must keep declining.
+
+_MONTHLY_SALES_QUESTION = "What were total sales by month in 2024?"
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Break the 2024 total sales down by month.",
+        "Break total sales down by month for 2024.",
+        # The year ahead of the phrase, which the old pattern also missed.
+        "In 2024, what were total sales by month?",
+    ],
+)
+def test_monthly_sales_rule_accepts_either_word_order(question):
+    backend = OfflineBackend()
+    assert backend.to_sql(question, schema="") == backend.to_sql(
+        _MONTHLY_SALES_QUESTION, schema=""
+    )
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        # "down" as a direction, not a breakdown: a yes/no question about a
+        # decline, which a monthly series does not answer.
+        "Are total sales down by month in 2024?",
+        # The SQL is pinned to 2024, so another year, or no year at all, must
+        # be declined and not answered with the 2024 series.
+        "Break the 2023 total sales down by month.",
+        "Break total sales down by month.",
+        "Break the 2024 total sales down by month versus 2023.",
+    ],
+)
+def test_monthly_sales_rule_does_not_over_reach(question):
+    with pytest.raises(NoRuleMatchError):
+        OfflineBackend().to_sql(question, schema="")
+
+
+# --- Above-average spenders -------------------------------------------------
+#
+# "Which customers spent more than the average customer?" used to reach the
+# top-5 leaderboard through its ``customers ... spent`` alternative and come
+# back as five rows. These tests pin the new rule's routing, the neighbouring
+# questions it must decline, and the leaderboard's refusal of comparisons.
+
+_ABOVE_AVERAGE_QUESTION = "Which customers spent more than the average customer?"
+_TOP_CUSTOMERS_QUESTION = "Which 5 customers spent the most?"
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Which customers have above-average spend?",
+        "List the customers whose total spending exceeds the average.",
+        "Show customers who spend more than average.",
+        "Who are our above-average spenders?",
+        "Which customers have higher than average revenue?",
+        # "per customer" is a grouping phrase to _UNGROUPED_ONLY, which is why
+        # this rule does not carry that guard.
+        "Which customers spend more than the average spend per customer?",
+    ],
+)
+def test_above_average_spenders_phrasings_route_to_the_rule(question):
+    backend = OfflineBackend()
+    assert backend.to_sql(question, schema="") == backend.to_sql(
+        _ABOVE_AVERAGE_QUESTION, schema=""
+    )
+
+
+def test_above_average_spenders_is_not_the_leaderboard():
+    backend = OfflineBackend()
+    above_average = backend.to_sql(_ABOVE_AVERAGE_QUESTION, schema="")
+    leaderboard = backend.to_sql(_TOP_CUSTOMERS_QUESTION, schema="")
+    assert above_average != leaderboard
+    assert "LIMIT" not in above_average
+    assert "LIMIT 5" in leaderboard
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        # The other side of the mean: there is no below-average rule.
+        "Which customers spent less than the average customer?",
+        "Which customers spent below average?",
+        # A count or a share, not the list this SQL returns.
+        "How many customers spent more than the average?",
+        "What percentage of customers spent more than average?",
+        # An average within a group, or per order, is a different threshold.
+        "Which customers spent more than the average for their region?",
+        "Which customers spent more than the average order value?",
+        # The SQL is all-time, so a period must be declined, not dropped.
+        "Which customers spent more than average in 2024?",
+        # Negation flips the filter.
+        "Which customers didn't spend more than the average?",
+        # A fixed-amount threshold, which no rule implements.
+        "Which customers spent over $1000?",
+    ],
+)
+def test_spend_comparisons_the_catalog_cannot_answer_are_declined(question):
+    with pytest.raises(NoRuleMatchError):
+        OfflineBackend().to_sql(question, schema="")
+
+
+@pytest.mark.skipif(not os.path.exists(DB), reason="sample DB not built")
+def test_end_to_end_above_average_spenders():
+    import sqlite3
+
+    ans = generator.answer_question(DB, _ABOVE_AVERAGE_QUESTION)
+    assert ans.result.columns == [
+        "customer_id",
+        "customer",
+        "region",
+        "total_spent",
+        "above_average_by",
+    ]
+
+    # Recompute the answer from per-customer totals, taking the mean in Python
+    # so the threshold is not derived by the query under test.
+    conn = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
+    try:
+        spend_by_customer = dict(
+            conn.execute(
+                """
+                SELECT o.customer_id, ROUND(SUM(oi.quantity * oi.unit_price), 2)
+                FROM orders o
+                JOIN order_items oi ON oi.order_id = o.id
+                GROUP BY o.customer_id
+                """
+            ).fetchall()
+        )
+    finally:
+        conn.close()
+    mean_spend = sum(spend_by_customer.values()) / len(spend_by_customer)
+    expected_ids = {cid for cid, spend in spend_by_customer.items() if spend > mean_spend}
+
+    returned_ids = [row[0] for row in ans.result.rows]
+    assert len(returned_ids) == len(set(returned_ids))  # one row per customer
+    assert set(returned_ids) == expected_ids
+    # A filter, not a leaderboard: some customers qualify and some do not.
+    assert 5 < len(expected_ids) < len(spend_by_customer)
+
+    spends = [row[3] for row in ans.result.rows]
+    assert spends == sorted(spends, reverse=True)
+    for customer_id, _name, _region, total_spent, margin in ans.result.rows:
+        assert total_spent == spend_by_customer[customer_id]
+        assert margin > 0
+        assert_rounds_to(margin, total_spent - mean_spend, 2)
+
+
+@pytest.mark.skipif(not os.path.exists(DB), reason="sample DB not built")
+def test_above_average_threshold_is_the_arpu_figure():
+    # Both rules average spend over paying customers only, so the bar a
+    # customer has to clear here is the number the ARPU rule reports.
+    above = generator.answer_question(DB, _ABOVE_AVERAGE_QUESTION)
+    arpu = generator.answer_question(DB, "What is the average revenue per customer?")
+    arpu_figure = dict(zip(arpu.result.columns, arpu.result.rows[0], strict=True))[
+        "avg_revenue_per_customer"
+    ]
+    _id, _name, _region, total_spent, margin = above.result.rows[0]
+    # Each side is rounded to cents independently, so allow two cents.
+    assert abs((total_spent - margin) - arpu_figure) <= 0.02

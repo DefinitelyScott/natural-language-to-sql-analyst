@@ -10,16 +10,16 @@ questions that must match *nothing*; the paraphrase set only asks whether two
 phrasings agree with each other, which they do whether or not a third rule is
 quietly one line away from taking both.
 
-Eleven of the sixty-six gold questions are decided this way today, and that is
+Ten of the seventy gold questions are decided this way today, and that is
 not in itself a defect. In every one of them the answering rule's pattern is
-strictly more demanding than the patterns behind it — "average order value *by
-region*" ahead of "average order value", "revenue by category *with a total
-row*" ahead of "revenue by category" — which is the ordering the catalog is
+strictly more demanding than the patterns behind it — "best-selling product *in
+each category*" ahead of "best-selling product", "revenue by category *with a
+total row*" ahead of "revenue by category" — which is the ordering the catalog is
 supposed to have. Specific before general is the whole reason first-match
 resolution works at all.
 
 What is a defect is a *new* one appearing without anyone noticing, because the
-new one is exactly as invisible as these eleven were. The usual way it happens is
+new one is exactly as invisible as these ten were. The usual way it happens is
 a rule widened to catch a phrasing variant, which also widens it across some
 older rule's question; nothing fails, the older question keeps working only
 because of where the two sit, and the dependency is discovered later by someone
@@ -33,7 +33,7 @@ The record names the losing rules by their own gold questions rather than by
 index, so inserting a rule does not invalidate it — an index shifts, a question
 does not.
 
-Two of the eleven deserve a second look, and are called out in
+Two of the ten deserve a second look, and are called out in
 :data:`SHADOWING_RATIONALE`: for most of the set a mis-ordering would return a
 *coarser* answer to the question that was asked, which is wrong but recognisably
 related to it, while for "new vs returning revenue" and "share of customers by
@@ -94,7 +94,6 @@ ACCEPTED_SHADOWING: dict[str, tuple[str, ...]] = {
     "What share of customers bought from each category?": (
         "What percentage of revenue comes from each category?",
     ),
-    "What is the average order value by region?": ("What is the average order value?",),
     "What is the best-selling product in each category?": (
         "What is the best selling product?",
     ),
@@ -150,9 +149,6 @@ SHADOWING_RATIONALE: dict[str, str] = {
         "question asks what fraction of *customers* bought from each. A "
         "mis-ordering here changes the subject of the answer rather than its "
         "granularity, and both tables are one percentage column per category."
-    ),
-    "What is the average order value by region?": (
-        "the per-region breakdown ahead of the single overall figure."
     ),
     "What is the best-selling product in each category?": (
         "the per-category winner ahead of the global one, which would return a "
@@ -228,7 +224,7 @@ def _contested_by_name(
 def test_a_question_claimed_by_two_rules_is_contested() -> None:
     """The defect the check exists for: routing decided by position."""
     backend = llm.OfflineBackend()
-    question = "What is the average order value by region?"
+    question = "Show revenue by category with a total row."
 
     (result,) = evaluate.check_shadowing(backend, [{"question": question}])
 

@@ -11,3 +11,6 @@ openai>=1.0   # optional: only needed for the --llm backend
 fastapi>=0.110
 uvicorn>=0.27
 httpx>=0.27
+# Workaround: fastapi 0.162.5 fails on every request with opentelemetry-api
+# 1.46.0 (a fastapi dependency). Remove once a fastapi release works with it.
+opentelemetry-api<1.46

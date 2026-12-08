@@ -19,7 +19,13 @@ llm = ["openai>=1.0"]
 # web framework to get them. `httpx` is listed because `fastapi.testclient`
 # needs it — without it the API tests skip rather than run, which would be
 # worse than failing.
-api = ["fastapi>=0.110", "uvicorn>=0.27", "httpx>=0.27"]
+#
+# `opentelemetry-api` is a dependency of fastapi, not of this project. It is
+# capped here only because fastapi 0.162.5 raises TypeError on every request
+# when 1.46.0 is installed (it passes `version` to `get_logger` positionally;
+# 1.46.0 made that argument keyword-only). Remove the cap once a fastapi
+# release works with 1.46.
+api = ["fastapi>=0.110", "uvicorn>=0.27", "httpx>=0.27", "opentelemetry-api<1.46"]
 dev = ["pytest>=8.0", "ruff>=0.16", "mypy>=2.3"]
 
 [project.scripts]

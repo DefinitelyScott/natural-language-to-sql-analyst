@@ -22,7 +22,7 @@ from collections.abc import Sequence
 from typing import Protocol, runtime_checkable
 
 from .examples import Example, pool_fingerprint, render_examples, select_examples
-from .rules import build_catalog
+from .rules import build_catalog, named_value
 
 
 class Backend(Protocol):
@@ -70,6 +70,27 @@ class NoRuleMatchError(ValueError):
 # --------------------------------------------------------------------------- #
 # Offline rule-based backend
 # --------------------------------------------------------------------------- #
+def _no_rule_message(question: str) -> str:
+    """Return the ``NoRuleMatchError`` text for a question nothing matched.
+
+    A question declined for naming a region or category gets a message that
+    says so. The generic text would leave the user rewording a question whose
+    wording was never the problem.
+    """
+    named = named_value(question)
+    if named is None:
+        return (
+            "Offline backend has no rule for this question. "
+            "Set OPENAI_API_KEY and use --llm for open-ended questions."
+        )
+    column, value = named
+    return (
+        f"Offline backend has no rule that filters on one {column}, and this "
+        f"question names {value!r}. Every offline rule covers every {column}; "
+        "ask for the breakdown instead, or set OPENAI_API_KEY and use --llm."
+    )
+
+
 class OfflineBackend:
     """Map a question to SQL via lightweight keyword rules.
 
@@ -106,7 +127,16 @@ class OfflineBackend:
         ahead of it, and a rule that never appears first for any question is
         unreachable. ``tests/test_rule_catalog.py`` asserts both properties
         across the gold set.
+
+        A question that names one region or category ("revenue in the West")
+        matches nothing, whatever its other words are: no rule's SQL filters
+        on a value, so any match would answer for the whole table. See
+        :func:`nl2sql.rules.named_value`. The check sits here, not in
+        ``to_sql``, so that ``explain``, the eval harness and routing all see
+        the same decline.
         """
+        if named_value(question) is not None:
+            return []
         return [
             index
             for index, (matcher, _) in enumerate(self._rules)
@@ -120,10 +150,7 @@ class OfflineBackend:
         # a meaningful cost next to executing the query.
         matches = self.matching_rule_indexes(question)
         if not matches:
-            raise NoRuleMatchError(
-                "Offline backend has no rule for this question. "
-                "Set OPENAI_API_KEY and use --llm for open-ended questions."
-            )
+            raise NoRuleMatchError(_no_rule_message(question))
         _, sql = self._rules[matches[0]]
         return " ".join(sql.split())
 

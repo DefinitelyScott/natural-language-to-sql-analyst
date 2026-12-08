@@ -190,6 +190,15 @@ own rule; the customer one has none yet, so it is declined, and
 `precision.jsonl` records it, along with "at least $1,000 in sales" (a
 threshold, not a ranking) and the bottom products *by units*.
 
+The top-customers rule had a second way to over-answer through the same
+`customers?.*spent` alternative: a *comparison*. "Which customers spent more
+than the average customer?" and "which customers spent over $1000?" are
+filters, and both came back as the five-row leaderboard. The rule now declines
+any question carrying a threshold word (average, more than, less than, above,
+below, over, under). The above-average filter has its own rule, registered
+ahead of the leaderboard; below-average and fixed-amount thresholds have none,
+so they are declined, and `precision.jsonl` records four such phrasings.
+
 A fourth guard, `_WEEK_WINDOW_ONLY`, covers the window axis. The
 moving-average rule's SQL is fixed at a 7-day frame over daily revenue, but its
 matcher accepted any "moving average", so "show the 30-day moving average" and
@@ -198,6 +207,53 @@ any other window length, a coarser series ("monthly", "weekly revenue") and any
 period scope, while "a rolling weekly average" and "the 1-week rolling average"
 still reach it. `tests/test_moving_average_window.py` pins both sides, and
 `precision.jsonl` records four declined phrasings.
+
+A fifth guard, `_WHOLE_TABLE_ONLY`, covers a grouped question that carries no
+grouping preposition. `_UNGROUPED_ONLY` recognises a breakdown by its "by",
+"per" or "in each", but "which region has the highest average order value?"
+names the grouping as its subject instead. It matched the average-order-value
+rule on the words "average order value" and came back as the single all-orders
+figure, which does not name a region at all. Ten rules that return one figure
+(average and median order value, items per order, revenue per customer,
+customer lifespan, time between orders, the repeat-customer count, and the
+revenue, order and product totals) now decline a question that opens with
+"which" or "what" followed by a grouping. It is a separate guard and not part
+of `_UNGROUPED_ONLY`, because that guard also sits on rules that return a list
+of customers, and "which customers placed the most orders?" is exactly what
+those answer. `tests/test_whole_table_guard.py` runs every rule carrying the new
+guard against the sample database and fails if one returns more than one row.
+The same change adds `_UNGROUPED_ONLY` to the average-order-value, median and
+items-per-order rules, which had only the period guard, so "average order value
+by category" no longer returns the overall average. `precision.jsonl` records
+twelve declined phrasings. The guard only declines: a comparison the catalog
+could answer from an existing breakdown ("which region has the highest average
+order value?" is the first row of the by-region table) is not yet routed there.
+
+A sixth guard covers a question filtered to one value. No rule's SQL has a
+`WHERE region = ...` or `WHERE category = ...`; every one aggregates over all
+four regions and all four categories. "What is the total revenue in the West?"
+still matched the total-revenue rule on the words "total revenue" and returned
+the all-store figure, and "how many customers are in the North region?"
+returned every customer. With " in the West region" appended, 67 of the 70 gold
+questions matched a rule. This guard is not a per-rule prefix like the other
+five. The reason applies to the whole catalog, so `nl2sql.rules.named_value`
+checks the question once, in `OfflineBackend.matching_rule_indexes`, and a
+question naming one of the eight values matches nothing. A prefix on every
+pattern would also have put the value list into each pattern that `nl2sql rules`
+prints and searches. The error says why the question was declined:
+
+```
+Error: Offline backend has no rule that filters on one region, and this question names 'West'. Every offline rule covers every region; ask for the breakdown instead, or set OPENAI_API_KEY and use --llm.
+```
+
+`tests/test_value_filter_guard.py` compares the value list with the sample
+database, appends a region and a category to every gold question and asserts
+each one declines, and fails if any rule's SQL ever contains one of the values
+as a literal, which is the point where this has to become a per-rule guard.
+`precision.jsonl` records six declined phrasings. Two limits: product and
+customer names are not covered ("revenue for the Yoga Mat" still reaches the
+unfiltered rule), and a value used as an ordinary word ("customers who work
+from home") is declined along with the real filters.
 
 The period guard was first applied only to the whole-table totals, but the same
 failure reached further: the all-time leaderboards and breakdowns (top
@@ -324,7 +380,14 @@ Every other rule aggregates rows away; this one surfaces the specific outliers
 an aggregate points at — a spike in a monthly total is usually one or two
 unusually large orders, and this is the query that finds them.
 
-**Customer behavior (RFM-style)** — top 5 customers by spend; repeat customers and their mirror image, one-time
+**Customer behavior (RFM-style)** — top 5 customers by spend; above-average
+spenders (every customer whose lifetime spend exceeds the mean, which is taken
+over *paying* customers so the bar is the same figure the ARPU rule reports; a
+CTE totals spend per customer and a scalar subquery over that CTE supplies the
+mean, the customer-level twin of the above-average-categories rule; a filter
+with no `LIMIT`, returning `customer_id` because names repeat and the margin
+over the mean beside each total; it declines below-average, per-region,
+count-or-share and period-scoped phrasings); repeat customers and their mirror image, one-time
 (single-order) customers;
 average revenue per customer, overall and by customer region (the grouped
 form is registered ahead of the global one so "ARPU by region" is not answered
@@ -597,9 +660,9 @@ python -m nl2sql.cli explain "What is the average order value by region?"
 Question: What is the average order value by region?
 Backend:  offline
 
-Matched offline rule #28: \A(?!...).*(average|avg).*order value.*region
+Matched offline rule #29: \A(?!...).*(average|avg).*order value.*region
 Also matched (shadowed, in catalog order):
-  #29: \A(?!...).*(average|avg).*order value
+  #30: \A(?!...).*(average|avg).*order value
 
 SQL (not executed):
   SELECT c.region, ROUND(AVG(order_total), 2) AS avg_order_value FROM ( ... ) GROUP BY c.region ...
@@ -869,7 +932,7 @@ matches the gold result set).
 
 ```
 $ python evals/evaluate.py
-Evaluated 70 questions  |  execution accuracy: 70/70 (100%)  [offline backend]
+Evaluated 71 questions  |  execution accuracy: 71/71 (100%)  [offline backend]
 ```
 
 Run it against the LLM backend with `--llm` to benchmark a model.
@@ -911,8 +974,8 @@ python evals/evaluate.py --json eval-report.json
 ```json
 {
   "backend": "offline",
-  "total": 70,
-  "passed": 70,
+  "total": 71,
+  "passed": 71,
   "execution_accuracy": 1.0,
   "questions": [
     {
@@ -1000,12 +1063,12 @@ Known gaps are recorded rather than left out. A set assembled only from
 phrasings that already work would measure nothing about the matcher's reach, and
 would quietly reward narrowing a rule. They are reported but do not fail the
 run, and they are excluded from the ratio's denominator, so documenting a gap
-can never improve the headline. The set currently holds **100 gating pairs and
-2 known gaps**:
+can never improve the headline. The set currently holds **105 gating pairs and
+1 known gap**:
 
 ```
-Paraphrase robustness: 100/100 rephrasings route to the canonical rule
-  Known gaps (not gating): 2
+Paraphrase robustness: 105/105 rephrasings route to the canonical rule
+  Known gaps (not gating): 1
 ```
 
 Every rule the gold set reaches carries at least one rephrasing, and
@@ -1038,15 +1101,15 @@ That is not a hypothetical here. The harness measures it and prints it under the
 other two checks:
 
 ```
-Gold independence: 67/70 gold queries are written independently of the rule they test
+Gold independence: 68/71 gold queries are written independently of the rule they test
   Self-comparing (not gating): 3 — these prove the SQL runs, not that it answers the question
-    [COPY] rule #36: How many customers do we have?
-    [COPY] rule #67: How many orders do we have?
-    [COPY] rule #69: How many products are in the catalog?
+    [COPY] rule #37: How many customers do we have?
+    [COPY] rule #68: How many orders do we have?
+    [COPY] rule #70: How many products are in the catalog?
 ```
 
 So three rows of the 100% above are still self-referential, and the honest
-reading of the headline is "70/70, of which 67 are real comparisons". Publishing
+reading of the headline is "71/71, of which 68 are real comparisons". Publishing
 that number is the point: an eval set is a claim about a system, and a claim
 nobody has audited for tautologies is worth less than a smaller one that has
 been.
@@ -1060,7 +1123,7 @@ answer by a different route: restating `COUNT(*) FROM products` as
 second opinion, which raises the ratio while proving nothing.
 
 That is exactly what the three remaining rows are, and it is why this number
-stops at 67/70 rather than climbing to 70/70. "How many rows are in this table"
+stops at 68/71 rather than climbing to 71/71. "How many rows are in this table"
 has one honest formulation; the second one needed to clear the comparison would
 be the same query wearing a different function name, and the two could not
 disagree about a primary key however wrong the rule became. The backlog is at
@@ -1133,19 +1196,20 @@ So the harness also reports, for every gold question, every rule it matches
 rather than only the winner:
 
 ```
-Catalog shadowing: 59/70 gold questions match exactly one rule
-  Order-dependent (not gating): 11 — these reach the right rule only because it is registered first
+Catalog shadowing: 61/71 gold questions match exactly one rule
+  Order-dependent (not gating): 10 — these reach the right rule only because it is registered first
     [SHADOWED] Show revenue by region and category.
-        also matched by rule #26: Show revenue by category
-        also matched by rule #49: Show revenue by region
+        also matched by rule #27: Show revenue by category
+        also matched by rule #50: Show revenue by region
     [SHADOWED] How much revenue comes from new vs returning customers?
-        also matched by rule #47: How many repeat customers are there?
-        also matched by rule #65: What is the total revenue?
+        also matched by rule #48: How many repeat customers are there?
+        also matched by rule #67: What is the total revenue?
 ```
 
-Eleven of the sixty-nine are decided this way, and **none of them is a bug**. In
+Ten of the seventy-one are decided this way, and **none of them is a bug**. In
 every case the answering rule's pattern is strictly more demanding than the ones
-behind it — "average order value *by region*" ahead of "average order value",
+behind it — "best-selling product *in each category*" ahead of "best-selling
+product",
 "revenue by category *with a total row*" ahead of "revenue by category" — which
 is the ordering the catalog is supposed to have. Specific before general is the
 reason first-match resolution works at all. Reporting them is not an admission;
@@ -1165,7 +1229,7 @@ coarsen the answer, it would change its subject:
   shape with the right column names and the wrong meaning.
 
 Like gold independence this is a **ratchet, not a gate**.
-`tests/test_shadowing.py` records the eleven by name — naming the losing rules by
+`tests/test_shadowing.py` records the ten by name — naming the losing rules by
 *their* gold questions rather than by index, so inserting a rule does not
 invalidate the record — and fails when the overlap set grows, including when a
 question already on the list picks up a third claimant. The usual way that
@@ -1193,7 +1257,7 @@ Two details decide whether the reported accuracy is meaningful:
   have?") order is meaningless and rows are compared as a set. For a *ranking*
   ("the top 5 customers by spend") or a *sequence* ("revenue by month"), the
   right rows in the wrong order are a wrong answer, so those rows set
-  `"ordered": true` and are compared as returned. 53 of the 70 gold questions
+  `"ordered": true` and are compared as returned. 54 of the 71 gold questions
   are order-sensitive.
 
 The flag is a judgment about the question, not a mechanical "does the gold SQL

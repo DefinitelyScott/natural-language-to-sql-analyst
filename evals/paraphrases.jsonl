@@ -50,7 +50,8 @@
 {"canonical": "Which products grew or declined in the second half of 2024?", "paraphrase": "Compare product revenue in H1 against H2."}
 {"canonical": "Show the distribution of orders per customer.", "paraphrase": "How many orders does each customer typically place?"}
 {"canonical": "How many orders contain products from more than one category?", "paraphrase": "How many orders span multiple categories?"}
-{"canonical": "What were total sales by month in 2024?", "paraphrase": "Break the 2024 total sales down by month.", "known_gap": "the rule keys on the literal word order 'total sales by month'; inverting it to 'total sales down by month' is not reached"}
+{"canonical": "What were total sales by month in 2024?", "paraphrase": "Break the 2024 total sales down by month."}
+{"canonical": "What were total sales by month in 2024?", "paraphrase": "In 2024, what were total sales by month?"}
 {"canonical": "Show the 7-day moving average of daily revenue.", "paraphrase": "Smooth daily revenue with a rolling weekly average."}
 {"canonical": "What share of revenue comes from the top 20% of customers?", "paraphrase": "How concentrated is revenue among our biggest customers?"}
 {"canonical": "What is the best-selling product in each category?", "paraphrase": "Within each category, which product sold the most units?", "known_gap": "the rule needs a top/best word adjacent to 'product'; 'sold the most units' carries the same meaning with none of that vocabulary"}
@@ -100,3 +101,6 @@
 {"canonical": "Show weekly revenue.", "paraphrase": "What was revenue by week?"}
 {"canonical": "Show weekly revenue.", "paraphrase": "What were total sales each week?"}
 {"canonical": "Show weekly revenue.", "paraphrase": "Show week-by-week revenue."}
+{"canonical": "Which customers spent more than the average customer?", "paraphrase": "Which customers have above-average spend?"}
+{"canonical": "Which customers spent more than the average customer?", "paraphrase": "List the customers whose total spending exceeds the average."}
+{"canonical": "Which customers spent more than the average customer?", "paraphrase": "Who are our above-average spenders?"}

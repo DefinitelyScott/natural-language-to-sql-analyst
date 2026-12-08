@@ -81,6 +81,12 @@ loaded once per instance via `nl2sql.rules.build_catalog` — and matches
   no rule is unreachable.
 * `to_sql` routes through that same method instead of short-circuiting on the
   first hit, so the diagnostic and the behaviour cannot drift apart.
+* One decline is decided before any rule is scanned. A question that names a
+  single region or category ("revenue in the West") gets an empty match list,
+  because no rule's SQL filters on a value and any match would answer for the
+  whole table. `nl2sql.rules.named_value` holds the value list; the check sits
+  in `matching_rule_indexes` so `explain`, the eval harness and `to_sql` all
+  see the same decline.
 
 `nl2sql.llm.LLMBackend` sends the schema and question to an OpenAI-compatible
 chat model at temperature 0. It additionally implements

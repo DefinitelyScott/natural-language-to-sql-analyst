@@ -196,7 +196,7 @@ def test_readme_counts_match_the_shipped_set(records: list[dict]) -> None:
     gating = sum(1 for record in records if record.get("known_gap") is None)
     gaps = len(records) - gating
 
-    prose = re.search(r"\*\*(\d+) gating pairs and\s+(\d+) known gaps\*\*", readme)
+    prose = re.search(r"\*\*(\d+) gating pairs and\s+(\d+) known gaps?\*\*", readme)
     assert prose, "README no longer quotes the paraphrase set's gating/gap counts"
     assert (int(prose.group(1)), int(prose.group(2))) == (gating, gaps), (
         f"README claims {prose.group(1)} gating pairs and {prose.group(2)} known "
