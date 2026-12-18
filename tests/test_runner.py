@@ -130,19 +130,92 @@ def test_removing_a_comment_does_not_fuse_the_tokens_around_it(sql):
     assert runner.run(DB, sql).rows == [(1,)]
 
 
-def test_a_double_quoted_identifier_is_not_scanned():
-    """Pinned limitation: only single-quoted literals are recognized.
+# --------------------------------------------------------------------------- #
+# Quoted identifiers are names, not syntax
+# --------------------------------------------------------------------------- #
+# The scan used to recognize only `'...'`, on the reasoning that nothing here
+# writes quoted identifiers. The offline catalog does not, but the LLM prompt
+# asks for "clear column aliases", and `--db` accepts databases whose own names
+# need quoting. Each alias below was refused, or reached SQLite truncated.
+@pytest.mark.parametrize(
+    ("quoted", "name"),
+    [
+        ('"Last Update"', "Last Update"),  # a denylisted word
+        ('"a; b"', "a; b"),  # read as a second statement
+        ('"a -- b"', "a -- b"),  # truncated as a line comment
+        ('"a /* b"', "a /* b"),  # truncated as a block comment
+        ('"Customer\'s Name"', "Customer's Name"),  # opened a string literal
+        ('"say ""drop"" it"', 'say "drop" it'),  # the doubled-quote escape
+        ("`create`", "create"),
+        ("[drop off]", "drop off"),
+    ],
+)
+def test_run_accepts_a_quoted_alias_and_returns_it_verbatim(quoted, name):
+    """Checked through SQLite, so the scan must agree with the real tokenizer.
 
-    SQLite also accepts `"..."` (an identifier, or a string when no such column
-    exists), and a `;` inside one is still read as a second statement here. That
-    is deliberate rather than overlooked: nothing in this project generates
-    quoted identifiers — the offline catalog writes none and the LLM prompt asks
-    for the schema's exact names — so a second quoting rule would add a branch
-    with no query behind it. Asserting the current behavior means a future fix
-    updates a test instead of surprising someone.
+    Comparing the returned column name rather than only that `validate` passed
+    is what catches a scan that accepts the query but alters it on the way.
     """
+    if not os.path.exists(DB):
+        pytest.skip("sample DB not built")
+    res = runner.run(DB, f"SELECT COUNT(*) AS {quoted} FROM products")
+    assert res.columns == [name]
+    assert res.rows == [(12,)]
+
+
+def test_run_reads_a_database_whose_names_need_quoting(tmp_path):
+    path = str(tmp_path / "quoted.db")
+    conn = sqlite3.connect(path)
+    conn.execute('CREATE TABLE "Order Details" ("Last Update" TEXT)')
+    conn.execute("INSERT INTO \"Order Details\" VALUES ('2024-01-01')")
+    conn.commit()
+    conn.close()
+
+    res = runner.run(path, 'SELECT "Last Update" FROM "Order Details"')
+    assert res.rows == [("2024-01-01",)]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        'SELECT 1 AS "a"; DELETE FROM customers',
+        # The apostrophe is inside a name. Reading it as an opening quote would
+        # swallow the `;` up to the next apostrophe, hiding the DELETE.
+        "SELECT 1 AS \"'\"; DELETE FROM customers; --'",
+        "SELECT 1 AS `'`; DELETE FROM customers; --'",
+        # `]` has no escape, so the name ends at the first one.
+        "SELECT 1 AS [a]]; DELETE FROM customers; --]",
+    ],
+)
+def test_validate_still_rejects_a_real_statement_after_a_quoted_identifier(sql):
     with pytest.raises(UnsafeQueryError, match="multiple statements"):
-        runner.validate('SELECT 1 AS "a;b"')
+        runner.validate(sql)
+
+
+def test_validate_still_rejects_a_bare_keyword_beside_a_quoted_one():
+    """Blanking covers the quoted word only, not the statement around it."""
+    with pytest.raises(UnsafeQueryError, match="forbidden keyword"):
+        runner.validate('WITH t AS (SELECT 1 AS "update") DELETE FROM customers')
+
+
+@pytest.mark.parametrize("opener", ['"', "`", "["])
+def test_validate_rejects_an_unterminated_quoted_identifier(opener):
+    with pytest.raises(UnsafeQueryError, match="unterminated quoted identifier"):
+        runner.validate(f"SELECT 1 AS {opener}abc ; DELETE FROM customers")
+
+
+@pytest.mark.parametrize(
+    "reply",
+    ["Here's the query: SELECT 1", "Use this:\n```sql\nSELECT 1\n```"],
+)
+def test_prose_with_a_stray_quote_is_reported_as_prose(reply):
+    """The error names the real problem, not the apostrophe or fence inside it.
+
+    This text is what the repair prompt shows the model, so "unterminated
+    string literal" would send it looking for a quote to fix in a sentence.
+    """
+    with pytest.raises(UnsafeQueryError, match="only SELECT/WITH"):
+        runner.validate(reply)
 
 
 def test_run_executes_a_query_whose_literal_holds_a_denylisted_word():

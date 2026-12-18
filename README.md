@@ -290,12 +290,35 @@ value by region, median order value, items per order, the order-value
 distribution, and multi-category orders) have since been guarded as a batch,
 with one period-scoped question each in `precision.jsonl`.
 
+A third axis is **cadence**. The month-over-month growth rule keys on "revenue
+growth", which is how people ask about change at any interval and for any
+slice, so "year-over-year revenue growth", "quarterly revenue growth" and
+"revenue growth by region" all came back as the same twelve month-on-month
+rows. Year-over-year is not even answerable here, because the orders cover a
+single calendar year. The rule now carries `_MONTHLY_CHANGE_ONLY`, which
+declines any non-monthly cadence ("YoY", "quarter over quarter", "weekly") and
+any breakdown other than by month, and the per-category change rule declines
+the same cadences. Declining exposed the next layer: those questions then fell
+through to revenue by quarter, by region and by category, which return totals
+with no comparison in them. Those three rules carry `_TOTALS_ONLY` and decline
+"growth", "grew", "trend" or "change"; `precision.jsonl` records six such
+phrasings.
+
 **Group-by breakdowns** — revenue by category, by region, and by region ×
 category; top products by revenue, and the bottom five — a `LEFT JOIN` from
 `products` with `COALESCE(..., 0)`, because at the low end the product that
 never sold is the most important row and an inner join would drop it;
 best-selling product by units, overall, within each category and within each customer region (the region rule rolls units up through orders to the customer, since region lives on `customers`); each category's share of total revenue
-(`SUM(...) OVER ()`); revenue by the quarter a customer *signed up* (an acquisition view, distinct from revenue by order-date quarter; `LEFT JOIN` keeps signups who never ordered); category breadth — how many distinct categories each customer has bought
+(`SUM(...) OVER ()`), and each product's share of its *own* category's revenue
+(`SUM(...) OVER (PARTITION BY category)`, so the shares sum to 100 within each
+category; before this rule existed, "what share of its category's revenue does
+each product account for?" was answered by the category-share rule with four
+category rows and no products, and that rule now declines a question naming
+products. It declines superlatives such as "which product has the largest
+share", period-scoped phrasings and shares of units or customers. One phrasing
+still misroutes: "top products by share of category revenue" reaches the
+top-products-by-revenue rule, which ranks across categories rather than within
+them); revenue by the quarter a customer *signed up* (an acquisition view, distinct from revenue by order-date quarter; `LEFT JOIN` keeps signups who never ordered); category breadth — how many distinct categories each customer has bought
 from, as a distribution (customers and share of buyers at each breadth level), which cuts the same
 purchase facts the other way round from penetration: on the sample data 92 of 115 buyers have bought
 from all four categories, so the thin 1-3 tail is the cross-sell opportunity; category purchase penetration — the share of the buyer
@@ -306,9 +329,11 @@ The buyer set is de-duplicated on (category, customer) so a repeat buyer counts
 once, and the denominator is the customers who placed any order rather than
 `COUNT(*) FROM customers`, so never-buying customers do not dilute a reach
 figure they cannot contribute to; the denominator is returned as its own column
-so the percentage can be re-derived from what is printed. This rule is
-registered ahead of the revenue-share rule, which would otherwise answer "what
-share of customers bought from each category" with revenue percentages.
+so the percentage can be re-derived from what is printed. The revenue-share
+rule declines any share whose denominator is named as people ("share of
+customers", "percentage of buyers"), so "what share of customers bought from
+each category" cannot be answered with revenue percentages whatever order the
+two rules sit in.
 Also here: the most frequent customers (ranked by order count rather than spend, cut at `RANK() <= 10` instead of `LIMIT 10` so every customer tied for tenth place is kept; registered ahead of the spend leaderboard, which used to answer "top customers by number of orders" with a spend ranking, and it declines "fewest", year-scoped and per-region phrasings); order volume by month (orders and revenue per calendar month, counting orders rather than line items by totalling items per order in a derived table first; it declines year- and window-scoped phrasings rather than answer them with every month on record); revenue by week (orders and revenue per calendar week, each week labelled by the Monday that starts it via `date(order_date, '-6 days', 'weekday 1')` rather than `strftime('%W')`, whose week number restarts every 1 January and would split a week that straddles New Year; a week with no orders has no row, and the first and last weeks can be partial, which on the sample data makes the final row a single day; it declines year-scoped, per-region and summary phrasings such as "average weekly revenue" or "best week"); the busiest calendar days (the ten dates with the most orders, ranked with `RANK()` so tied days visibly share a rank instead of an arbitrary tie-break posing as a ranking; it declines "busiest day of the week" and year-scoped phrasings rather than answer them with all-time dates); units sold by category (volume rather than dollars: `SUM(quantity)` plus `COUNT(DISTINCT order_id)`, since counting rows would count line items as orders); the order-value distribution — a `CASE` ladder over each order's total (computed once in a CTE, since an order's value exists only as an aggregate), reporting orders, share of orders and revenue per band; categories whose revenue beats the mean (a scalar subquery
 in `WHERE`); revenue by price tier — fixed-threshold `CASE` *banding* of a
 continuous variable, the complement of the `NTILE` spend quartiles below: bands
@@ -352,9 +377,9 @@ first-half sales.
 **Window functions** — month-over-month revenue growth (`LAG`); the same trend
 broken out per product category (a `LAG` partitioned by category, so each
 category is compared against its own previous month rather than across the
-category boundary — this rule is registered ahead of both the whole-business
-growth rule and the plain "revenue by category" rule, because either would
-otherwise answer a two-dimension question by silently dropping one of the
+category boundary — the whole-business growth rule declines a breakdown and the
+plain "revenue by category" rule declines "change", because either would
+otherwise answer this two-dimension question by silently dropping one of the
 dimensions and still returning a plausible-looking table); cumulative
 running-total revenue by month (an explicit `ROWS BETWEEN UNBOUNDED PRECEDING
 AND CURRENT ROW` frame); a 7-day moving average of daily revenue (a *bounded*
@@ -660,9 +685,9 @@ python -m nl2sql.cli explain "What is the average order value by region?"
 Question: What is the average order value by region?
 Backend:  offline
 
-Matched offline rule #29: \A(?!...).*(average|avg).*order value.*region
+Matched offline rule #30: \A(?!...).*(average|avg).*order value.*region
 Also matched (shadowed, in catalog order):
-  #30: \A(?!...).*(average|avg).*order value
+  #31: \A(?!...).*(average|avg).*order value
 
 SQL (not executed):
   SELECT c.region, ROUND(AVG(order_total), 2) AS avg_order_value FROM ( ... ) GROUP BY c.region ...
@@ -932,7 +957,7 @@ matches the gold result set).
 
 ```
 $ python evals/evaluate.py
-Evaluated 71 questions  |  execution accuracy: 71/71 (100%)  [offline backend]
+Evaluated 72 questions  |  execution accuracy: 72/72 (100%)  [offline backend]
 ```
 
 Run it against the LLM backend with `--llm` to benchmark a model.
@@ -974,8 +999,8 @@ python evals/evaluate.py --json eval-report.json
 ```json
 {
   "backend": "offline",
-  "total": 71,
-  "passed": 71,
+  "total": 72,
+  "passed": 72,
   "execution_accuracy": 1.0,
   "questions": [
     {
@@ -1063,11 +1088,11 @@ Known gaps are recorded rather than left out. A set assembled only from
 phrasings that already work would measure nothing about the matcher's reach, and
 would quietly reward narrowing a rule. They are reported but do not fail the
 run, and they are excluded from the ratio's denominator, so documenting a gap
-can never improve the headline. The set currently holds **105 gating pairs and
+can never improve the headline. The set currently holds **109 gating pairs and
 1 known gap**:
 
 ```
-Paraphrase robustness: 105/105 rephrasings route to the canonical rule
+Paraphrase robustness: 109/109 rephrasings route to the canonical rule
   Known gaps (not gating): 1
 ```
 
@@ -1101,15 +1126,15 @@ That is not a hypothetical here. The harness measures it and prints it under the
 other two checks:
 
 ```
-Gold independence: 68/71 gold queries are written independently of the rule they test
+Gold independence: 69/72 gold queries are written independently of the rule they test
   Self-comparing (not gating): 3 — these prove the SQL runs, not that it answers the question
-    [COPY] rule #37: How many customers do we have?
-    [COPY] rule #68: How many orders do we have?
-    [COPY] rule #70: How many products are in the catalog?
+    [COPY] rule #38: How many customers do we have?
+    [COPY] rule #69: How many orders do we have?
+    [COPY] rule #71: How many products are in the catalog?
 ```
 
 So three rows of the 100% above are still self-referential, and the honest
-reading of the headline is "71/71, of which 68 are real comparisons". Publishing
+reading of the headline is "72/72, of which 69 are real comparisons". Publishing
 that number is the point: an eval set is a claim about a system, and a claim
 nobody has audited for tautologies is worth less than a smaller one that has
 been.
@@ -1123,7 +1148,7 @@ answer by a different route: restating `COUNT(*) FROM products` as
 second opinion, which raises the ratio while proving nothing.
 
 That is exactly what the three remaining rows are, and it is why this number
-stops at 68/71 rather than climbing to 71/71. "How many rows are in this table"
+stops at 69/72 rather than climbing to 72/72. "How many rows are in this table"
 has one honest formulation; the second one needed to clear the comparison would
 be the same query wearing a different function name, and the two could not
 disagree about a primary key however wrong the rule became. The backlog is at
@@ -1196,26 +1221,25 @@ So the harness also reports, for every gold question, every rule it matches
 rather than only the winner:
 
 ```
-Catalog shadowing: 61/71 gold questions match exactly one rule
-  Order-dependent (not gating): 10 — these reach the right rule only because it is registered first
+Catalog shadowing: 67/72 gold questions match exactly one rule
+  Order-dependent (not gating): 5 — these reach the right rule only because it is registered first
     [SHADOWED] Show revenue by region and category.
-        also matched by rule #27: Show revenue by category
-        also matched by rule #50: Show revenue by region
+        also matched by rule #28: Show revenue by category
+        also matched by rule #51: Show revenue by region
     [SHADOWED] How much revenue comes from new vs returning customers?
-        also matched by rule #48: How many repeat customers are there?
-        also matched by rule #67: What is the total revenue?
+        also matched by rule #49: How many repeat customers are there?
+        also matched by rule #68: What is the total revenue?
 ```
 
-Ten of the seventy-one are decided this way, and **none of them is a bug**. In
+Five of the seventy-two are decided this way, and **none of them is a bug**. In
 every case the answering rule's pattern is strictly more demanding than the ones
-behind it — "best-selling product *in each category*" ahead of "best-selling
-product",
+behind it — "revenue by region *and category*" ahead of "revenue by category",
 "revenue by category *with a total row*" ahead of "revenue by category" — which
 is the ordering the catalog is supposed to have. Specific before general is the
 reason first-match resolution works at all. Reporting them is not an admission;
 it is the list of places where that discipline is load-bearing.
 
-Two are worth a closer look, because a mis-ordering there would not merely
+One is worth a closer look, because a mis-ordering there would not merely
 coarsen the answer, it would change its subject:
 
 - **"How much revenue comes from new vs returning customers?"** also matches the
@@ -1223,13 +1247,46 @@ coarsen the answer, it would change its subject:
   which returns one grand total. The latter's unscoped/ungrouped guards do not
   decline this phrasing, because the split is expressed as "new vs returning"
   rather than as a year or a `by <dimension>` clause they know to look for.
-- **"What share of customers bought from each category?"** also matches the
-  revenue-share-by-category rule. Both are "a percentage per category"; they
-  differ only in the denominator, so the wrong one returns a table of the right
-  shape with the right column names and the wrong meaning.
+
+A second entry of the same kind has been removed rather than accepted. "What
+share of customers bought from each category?" used to match the
+revenue-share-by-category rule as well as penetration: both return one
+percentage per category and differ only in the denominator, so the wrong one
+returns a table of the right shape with the wrong meaning. Order alone was what
+kept it right, and it did not cover every phrasing: "what percentage of
+customers *shop* in each category" used no purchase verb the penetration rule
+knew, so it fell through and was answered with revenue shares. The revenue-share
+pattern now declines any share whose denominator is named as people ("share of
+customers", "percentage of buyers"), and penetration accepts that phrasing
+directly, so the boundary lives in the patterns rather than in their order.
+
+Two more left the list the same way. The global best-seller rule returns one
+product for the whole catalog but carried no `by <dimension>` guard, so "best-
+selling product in each category" and "... in each region" reached their own
+rules only by being registered first. The real cost was in the groupings with
+no rule at all: "best selling product by month" came back as one catalog-wide
+product under a per-month label. The rule now carries the `_UNGROUPED_ONLY`
+guard, so that question declines (a precision-guard row pins it) and the two
+per-group gold questions no longer depend on catalog order.
+
+The ARPU pair followed for the same reason. The ungrouped average-revenue-per-
+customer rule could not carry `_UNGROUPED_ONLY`, because that guard reads "per
+customer" as a breakdown and would decline the rule's own question. Without it,
+"average revenue per customer by category" (or "... for each month", "... in
+2023") came back as the single all-time, all-customer figure, and the per-region
+gold question was safe only because its rule sat first. The rule now carries
+`_UNSCOPED_ONLY` and `_UNGROUPED_EXCEPT_PER_CUSTOMER` (the grouping guard with
+"per customer" exempted), and the revenue-by-category rule declines "per
+customer", so those questions decline rather than land on a neighbouring rule
+that returns totals; three precision-guard rows pin it.
+
+"How has revenue by category changed month over month?" left the list as a side
+effect of the cadence guards above: the whole-business growth rule now declines
+"by category" and the revenue-by-category rule declines "changed", so the
+per-category change rule is the only one that matches it.
 
 Like gold independence this is a **ratchet, not a gate**.
-`tests/test_shadowing.py` records the ten by name — naming the losing rules by
+`tests/test_shadowing.py` records the five by name — naming the losing rules by
 *their* gold questions rather than by index, so inserting a rule does not
 invalidate the record — and fails when the overlap set grows, including when a
 question already on the list picks up a third claimant. The usual way that
@@ -1257,7 +1314,7 @@ Two details decide whether the reported accuracy is meaningful:
   have?") order is meaningless and rows are compared as a set. For a *ranking*
   ("the top 5 customers by spend") or a *sequence* ("revenue by month"), the
   right rows in the wrong order are a wrong answer, so those rows set
-  `"ordered": true` and are compared as returned. 54 of the 71 gold questions
+  `"ordered": true` and are compared as returned. 55 of the 72 gold questions
   are order-sensitive.
 
 The flag is a judgment about the question, not a mechanical "does the gold SQL

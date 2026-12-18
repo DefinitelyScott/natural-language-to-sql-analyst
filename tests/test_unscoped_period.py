@@ -70,7 +70,6 @@ KNOWN_PERIOD_GAPS: frozenset[str] = frozenset(
         "Which products are most frequently bought together?",
         # Customer-level statistics: lifetime spend and behaviour.
         "How many repeat customers are there?",
-        "What is the average revenue per customer?",
         "What is the average revenue per customer in each region?",
         "Segment customers into spend quartiles.",
         "What share of revenue comes from the top 20% of customers?",

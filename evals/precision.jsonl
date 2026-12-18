@@ -75,3 +75,18 @@
 {"question": "Which customers spent over $1000?", "reason": "fixed-amount threshold; no rule filters on a dollar figure, and the top-customers leaderboard must not answer with its five rows"}
 {"question": "Which customers spent more than the average for their region?", "reason": "average taken within each region; the above-average rule compares against one company-wide mean"}
 {"question": "How many customers spent more than the average?", "reason": "asks for a count; the above-average rule returns the list of customers, not how many there are"}
+{"question": "Which category has the largest share of customers?", "reason": "picks one category by reach; the penetration rule lists every category and the revenue-share rule divides revenue, not customers, so neither may answer it"}
+{"question": "What is the best selling product by month?", "reason": "asks for one winner per month; the best-seller rule ranks all time as a single product and no rule ranks products within each month"}
+{"question": "What is the top selling product per quarter?", "reason": "asks for one winner per quarter; the best-seller rule ranks all time as a single product"}
+{"question": "What is the average revenue per customer by category?", "reason": "ARPU is computed overall and by region; the ungrouped ARPU rule would drop the category split and the revenue-by-category rule would return totals, not a per-customer ratio"}
+{"question": "Show average revenue per customer for each month.", "reason": "no rule computes ARPU per month; the ungrouped ARPU rule would return one all-time figure under a per-month question"}
+{"question": "What is the average revenue per customer in 2023?", "reason": "the ARPU SQL has no date filter, so a year-scoped question would get the all-time figure"}
+{"question": "What was year-over-year revenue growth?", "reason": "the orders span one calendar year, so year-over-year change cannot be computed; the growth rule would return month-over-month rows instead"}
+{"question": "Show quarter-over-quarter revenue growth.", "reason": "no rule compares quarters; the growth rule would return month-over-month rows and the quarterly rule would return totals with no change"}
+{"question": "Show quarterly revenue growth.", "reason": "asks for change between quarters; the revenue-by-quarter rule returns four totals and the growth rule is monthly"}
+{"question": "Show revenue growth by region.", "reason": "no rule computes growth per region; the growth rule would drop the region split and the revenue-by-region rule would drop the change"}
+{"question": "Show sales growth by product.", "reason": "no rule computes growth per product; the growth rule would return one whole-business monthly series"}
+{"question": "How has revenue by region changed?", "reason": "asks for change over time per region; the revenue-by-region rule returns all-time totals"}
+{"question": "Which product has the largest share of its category?", "reason": "picks one product; the product-share rule lists every product's share of its category, which is not one answer"}
+{"question": "What share of units in each category does each product account for?", "reason": "a share of units, not revenue; the product-share rule divides revenue, and the units-by-category rule has no product split"}
+{"question": "What share of category revenue did each product make in 2024?", "reason": "period-scoped; the product-share rule covers every order on record and would ignore the year"}

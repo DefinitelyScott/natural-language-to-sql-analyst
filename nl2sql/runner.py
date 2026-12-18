@@ -5,9 +5,10 @@ Generated SQL is untrusted, so it passes through three independent layers:
 1. :func:`validate` — a string-level check (single statement, SELECT-only, a
    denylist of write/DDL keywords). It runs first because it produces clear,
    specific error messages a user can act on. Its checks read a copy of the SQL
-   with comments removed and string literals blanked (:func:`_scan`), so text
-   *inside* a literal is never mistaken for syntax — a filter on the value
-   ``'Create'`` is a filter, not a ``CREATE``.
+   with comments removed and quoted text blanked (:func:`_scan`), so nothing
+   *inside* quotes is ever mistaken for syntax — a filter on the value
+   ``'Create'`` is a filter, not a ``CREATE``, and a column aliased
+   ``"Last Update"`` is a name, not an ``UPDATE``.
 2. An engine-level *authorizer* — SQLite consults a callback for every
    operation while compiling a statement, and anything outside a small
    read-only allowlist is denied. A denylist can only reject what it thought
@@ -177,67 +178,72 @@ class QueryResult:
         return len(self.rows)
 
 
-#: Stands in for the body of a string literal in the shadow copy of the SQL.
+#: Every way SQLite lets a query quote text, as opening character -> closing one.
 #:
-#: An empty literal rather than a bare marker, so the shadow stays recognizable
-#: as SQL of the same shape (``WHERE name = ''``) and the head check still sees
-#: the statement it would have seen. It contains no ``;`` and no denylisted
-#: word, which is the whole point: whatever the literal held cannot reach the
-#: checks that read the shadow.
-_LITERAL_PLACEHOLDER = "''"
+#: ``'...'`` is a string literal; the other three quote an *identifier*: ``"..."``
+#: is standard SQL, and SQLite also accepts the MySQL and SQL Server spellings.
+#: All four matter for the same reason — whatever sits between the quotes is a
+#: value or a name, never syntax.
+_QUOTES = {"'": "'", '"': '"', "`": "`", "[": "]"}
 
 
 @dataclass(frozen=True)
 class _ScannedSQL:
     """One query in two forms, produced by a single pass of :func:`_scan`.
 
-    ``sql`` is what will be executed: comments removed, string literals exactly
-    as written. ``shadow`` is the same text with every literal body replaced by
-    :data:`_LITERAL_PLACEHOLDER`, and is what the string-level checks read.
+    ``sql`` is what will be executed: comments removed, quoted text exactly as
+    written. ``shadow`` is the same text with everything between a pair of
+    quotes (see :data:`_QUOTES`) removed, and is what the string-level checks
+    read. The quotes themselves stay, so the shadow keeps the shape of the
+    statement: ``WHERE name = 'Create'`` becomes ``WHERE name = ''``.
 
-    The split exists because those checks look for syntax, and a literal is
-    data. ``WHERE name = 'Create'`` is an ordinary filter; a denylist reading
-    the raw text sees a ``CREATE`` and refuses a perfectly safe query. Blanking
-    literals cannot weaken the guarantee, either — the executed SQL is
-    unchanged, and a write hidden in a literal is not a write at all.
+    The split exists because those checks look for syntax, and quoted text is a
+    value or a name. ``WHERE name = 'Create'`` is an ordinary filter; a denylist
+    reading the raw text sees a ``CREATE`` and refuses a perfectly safe query.
+    Blanking cannot weaken the guarantee, either — the executed SQL is
+    unchanged, and SQLite never reads a quoted word as a keyword, so a write
+    hidden in quotes is not a write at all.
+
+    ``unclosed`` is the opening character of a quote that is never closed, or
+    ``None``. Everything from that quote onward was read as quoted text, so the
+    shadow says nothing about it and the query must not be treated as checked.
     """
 
     sql: str
     shadow: str
+    unclosed: str | None = None
 
 
-def _closing_quote(sql: str, start: int) -> int:
-    """Return the index of the quote that closes the literal opening at ``start``.
+def _closing_quote(sql: str, start: int) -> int | None:
+    """Return where the quote opened at ``start`` closes, or None if it never does.
 
-    A doubled quote is SQLite's escape for a quote *inside* a literal, so
-    ``'it''s'`` is a single literal holding ``it's`` and not two adjacent ones —
-    which is why this cannot be a plain :meth:`str.find`.
-
-    Raises:
-        UnsafeQueryError: if the literal is never closed. SQLite would reject
-            the statement anyway, but only after the unterminated tail had
-            hidden anything behind it — including a ``;`` — from the
-            single-statement check, so this fails early and says why.
+    A doubled closing quote is SQLite's escape for that character *inside* the
+    quoted text, so ``'it''s'`` is a single literal holding ``it's`` and not two
+    adjacent ones — which is why this cannot be a plain :meth:`str.find`. The
+    exception is ``[...]``, which has no escape: its first ``]`` always ends it.
     """
+    closer = _QUOTES[sql[start]]
     index = start + 1
     while index < len(sql):
-        if sql[index] != "'":
+        if sql[index] != closer:
             index += 1
-        elif sql[index + 1 : index + 2] == "'":
-            index += 2  # an escaped quote: still inside the literal
+        elif closer != "]" and sql[index + 1 : index + 2] == closer:
+            index += 2  # an escaped quote: still inside the quoted text
         else:
             return index
-    raise UnsafeQueryError("unterminated string literal")
+    return None
 
 
 def _scan(sql: str) -> _ScannedSQL:
-    """Strip comments and blank literal bodies in one left-to-right pass.
+    """Strip comments and blank quoted text in one left-to-right pass.
 
     One pass rather than two regexes, because neither job can be decided without
-    the other: a ``--`` inside a string literal is data, and a quote inside a
-    comment does not open a literal. Stripping comments first is what truncated
-    ``SELECT 'x -- y' AS label`` to ``SELECT 'x``, which then failed at execution
-    with a syntax error about SQL the caller never wrote.
+    the other: a ``--`` inside quotes is data, and a quote inside a comment does
+    not open anything. The same goes for one kind of quote inside another: the
+    apostrophe in ``"Customer's Name"`` is part of a name, so whichever quote
+    opens first decides where the span ends. Stripping comments first is what
+    truncated ``SELECT 'x -- y' AS label`` to ``SELECT 'x``, which then failed at
+    execution with a syntax error about SQL the caller never wrote.
 
     Both comment forms leave something behind so removal cannot fuse the tokens
     around them: a line comment keeps its newline, and a block comment collapses
@@ -247,15 +253,19 @@ def _scan(sql: str) -> _ScannedSQL:
     """
     kept: list[str] = []
     shadow: list[str] = []
+    unclosed: str | None = None
     index = 0
     length = len(sql)
     while index < length:
         pair = sql[index : index + 2]
-        if sql[index] == "'":
-            close = _closing_quote(sql, index)
-            kept.append(sql[index : close + 1])
-            shadow.append(_LITERAL_PLACEHOLDER)
-            index = close + 1
+        if sql[index] in _QUOTES:
+            end = _closing_quote(sql, index)
+            if end is None:
+                unclosed = sql[index]
+                end = length - 1
+            kept.append(sql[index : end + 1])
+            shadow.append(sql[index] + _QUOTES[sql[index]])
+            index = end + 1
         elif pair == "--":
             newline = sql.find("\n", index)
             # Stop *at* the newline rather than past it, so the else branch
@@ -270,7 +280,11 @@ def _scan(sql: str) -> _ScannedSQL:
             kept.append(sql[index])
             shadow.append(sql[index])
             index += 1
-    return _ScannedSQL(sql="".join(kept).strip(), shadow="".join(shadow).strip())
+    return _ScannedSQL(
+        sql="".join(kept).strip(),
+        shadow="".join(shadow).strip(),
+        unclosed=unclosed,
+    )
 
 
 def validate(sql: str) -> str:
@@ -278,16 +292,16 @@ def validate(sql: str) -> str:
 
     The returned SQL is what :func:`run` executes: comments removed and any
     trailing semicolon dropped, but otherwise the caller's text verbatim. Every
-    check below reads the *shadow* instead — the same text with string literals
-    blanked — so a value that happens to contain a semicolon or a denylisted
-    word is treated as the data it is. The two forms are stripped of trailing
-    semicolons in step, which is sound because a semicolon inside a literal is
-    not at the end of the shadow to begin with.
+    check below reads the *shadow* instead — the same text with everything in
+    quotes blanked — so a value or a name that happens to contain a semicolon or
+    a denylisted word is treated as the data it is. The two forms are stripped
+    of trailing semicolons in step, which is sound because a quoted semicolon is
+    followed by its closing quote, so it is never the last character of either.
 
     Raises:
-        UnsafeQueryError: if the query is empty, holds more than one statement,
-            does not begin with ``SELECT``/``WITH``, or names a write/DDL
-            keyword outside a string literal.
+        UnsafeQueryError: if the query is empty, leaves a quote unclosed, holds
+            more than one statement, does not begin with ``SELECT``/``WITH``, or
+            names a write/DDL keyword outside quotes.
     """
     scanned = _scan(sql)
     cleaned = scanned.sql.rstrip(";").strip()
@@ -299,6 +313,14 @@ def validate(sql: str) -> str:
     head = shadow.lstrip("(").lower()
     if not (head.startswith("select") or head.startswith("with")):
         raise UnsafeQueryError("only SELECT/WITH queries are allowed")
+    # SQLite would reject an unclosed quote too, but its tail may be hiding a
+    # `;` from the check above, so it is refused here rather than passed on. It
+    # comes after the SELECT/WITH check because a reply that is prose, not SQL,
+    # often has a stray apostrophe or backtick, and "this is not a query" is the
+    # more useful thing to tell the user — and the repair prompt.
+    if scanned.unclosed is not None:
+        kind = "string literal" if scanned.unclosed == "'" else "quoted identifier"
+        raise UnsafeQueryError(f"unterminated {kind}")
     if _FORBIDDEN.search(shadow):
         raise UnsafeQueryError("query contains a forbidden keyword")
     return cleaned

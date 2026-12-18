@@ -40,6 +40,7 @@
 {"canonical": "Who is the top-spending customer in each region?", "paraphrase": "For every region, which customer spent the most?"}
 {"canonical": "Show revenue by category with a total row.", "paraphrase": "Revenue per category, including a grand total line."}
 {"canonical": "What share of customers bought from each category?", "paraphrase": "What is category penetration across the customer base?"}
+{"canonical": "What share of customers bought from each category?", "paraphrase": "What percentage of customers shop in each category?"}
 {"canonical": "What is the average order value by month in 2024?", "paraphrase": "How did average order value trend each month?"}
 {"canonical": "What is the average customer lifespan?", "paraphrase": "On average, how long do customers stay active?"}
 {"canonical": "How much revenue comes from new vs returning customers?", "paraphrase": "Split revenue between first-time and returning buyers."}
@@ -104,3 +105,6 @@
 {"canonical": "Which customers spent more than the average customer?", "paraphrase": "Which customers have above-average spend?"}
 {"canonical": "Which customers spent more than the average customer?", "paraphrase": "List the customers whose total spending exceeds the average."}
 {"canonical": "Which customers spent more than the average customer?", "paraphrase": "Who are our above-average spenders?"}
+{"canonical": "What share of its category's revenue does each product account for?", "paraphrase": "Show each product's share of category revenue."}
+{"canonical": "What share of its category's revenue does each product account for?", "paraphrase": "What percentage of each category's revenue comes from each product?"}
+{"canonical": "What share of its category's revenue does each product account for?", "paraphrase": "What proportion of category revenue does each product bring in?"}

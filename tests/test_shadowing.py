@@ -10,8 +10,8 @@ questions that must match *nothing*; the paraphrase set only asks whether two
 phrasings agree with each other, which they do whether or not a third rule is
 quietly one line away from taking both.
 
-Ten of the seventy gold questions are decided this way today, and that is
-not in itself a defect. In every one of them the answering rule's pattern is
+Several gold questions are decided this way today (the record below names
+them), and that is not in itself a defect. In every one of them the answering rule's pattern is
 strictly more demanding than the patterns behind it — "best-selling product *in
 each category*" ahead of "best-selling product", "revenue by category *with a
 total row*" ahead of "revenue by category" — which is the ordering the catalog is
@@ -19,7 +19,7 @@ supposed to have. Specific before general is the whole reason first-match
 resolution works at all.
 
 What is a defect is a *new* one appearing without anyone noticing, because the
-new one is exactly as invisible as these ten were. The usual way it happens is
+new one is exactly as invisible as the recorded ones were. The usual way it happens is
 a rule widened to catch a phrasing variant, which also widens it across some
 older rule's question; nothing fails, the older question keeps working only
 because of where the two sit, and the dependency is discovered later by someone
@@ -33,14 +33,13 @@ The record names the losing rules by their own gold questions rather than by
 index, so inserting a rule does not invalidate it — an index shifts, a question
 does not.
 
-Two of the ten deserve a second look, and are called out in
-:data:`SHADOWING_RATIONALE`: for most of the set a mis-ordering would return a
-*coarser* answer to the question that was asked, which is wrong but recognisably
-related to it, while for "new vs returning revenue" and "share of customers by
-category" the rule behind answers a different question entirely — a customer
-count, or a revenue mix — in a well-formed table with plausible column names.
-Those are the two where an ordering mistake would be hardest to catch by
-reading the output.
+Every entry is explained in :data:`SHADOWING_RATIONALE`. For most of the set a
+mis-ordering would return a *coarser* answer to the question that was asked,
+which is wrong but recognisably related to it. "New vs returning revenue" is the
+exception worth a second look: a rule behind it answers a different question
+entirely — a customer count — in a well-formed table with plausible column
+names, which is where an ordering mistake would be hardest to catch by reading
+the output.
 
 The harness reports the same measurement without gating on it — ``evaluate.py``
 measures and prints, this file decides what is allowed to change.
@@ -80,26 +79,13 @@ _SHADOWING_RE = re.compile(r"Catalog shadowing: (\d+)/(\d+) gold\s+questions")
 #: a specific rule sitting ahead of the general rule it refines is correct, and
 #: "fixing" it would mean narrowing one of the two patterns until they stop
 #: overlapping, which costs reach for no gain in correctness. The list exists so
-#: that the twelfth entry has to be added deliberately.
+#: that the next entry has to be added deliberately.
 ACCEPTED_SHADOWING: dict[str, tuple[str, ...]] = {
-    "How has revenue by category changed month over month?": (
-        "Show month-over-month revenue growth in 2024.",
-        "Show revenue by category",
-    ),
     "Show revenue by region and category.": (
         "Show revenue by category",
         "Show revenue by region",
     ),
     "Show revenue by category with a total row.": ("Show revenue by category",),
-    "What share of customers bought from each category?": (
-        "What percentage of revenue comes from each category?",
-    ),
-    "What is the best-selling product in each category?": (
-        "What is the best selling product?",
-    ),
-    "What is the best-selling product in each region?": (
-        "What is the best selling product?",
-    ),
     "Show revenue by customer signup quarter.": ("Show revenue by quarter in 2024.",),
     "How much revenue comes from new vs returning customers?": (
         "How many repeat customers are there?",
@@ -107,11 +93,6 @@ ACCEPTED_SHADOWING: dict[str, tuple[str, ...]] = {
     ),
     "How many orders contain products from more than one category?": (
         "How many orders do we have?",
-    ),
-    # ARPU by region sits ahead of the ungrouped ARPU rule, which also matches
-    # "revenue per customer" and would answer with one global figure.
-    "What is the average revenue per customer in each region?": (
-        "What is the average revenue per customer?",
     ),
 }
 
@@ -122,12 +103,6 @@ ACCEPTED_SHADOWING: dict[str, tuple[str, ...]] = {
 #: checkable against what the losing rule would actually have returned. An entry
 #: is documentation; the mechanical check is :func:`evaluate.check_shadowing`.
 SHADOWING_RATIONALE: dict[str, str] = {
-    "How has revenue by category changed month over month?": (
-        "the intersection of two rules, and ahead of both: the growth rule "
-        "would drop the category dimension and return one series for the "
-        "business, and the revenue-by-category rule would drop time and return "
-        "one row per category."
-    ),
     "Show revenue by region and category.": (
         "a two-dimension breakdown ahead of both single-dimension rules. "
         "Either would return a correctly-computed table with one of the two "
@@ -143,21 +118,6 @@ SHADOWING_RATIONALE: dict[str, str] = {
         "same rows without the grand-total line, which is the one thing the "
         "question asked for."
     ),
-    "What share of customers bought from each category?": (
-        "both rules match 'share ... category', and they differ in what is "
-        "being shared. The rule behind divides *revenue* by category; this "
-        "question asks what fraction of *customers* bought from each. A "
-        "mis-ordering here changes the subject of the answer rather than its "
-        "granularity, and both tables are one percentage column per category."
-    ),
-    "What is the best-selling product in each category?": (
-        "the per-category winner ahead of the global one, which would return a "
-        "single product for the whole catalog."
-    ),
-    "What is the best-selling product in each region?": (
-        "the per-region winner ahead of the global one, which would return a "
-        "single product for the whole catalog."
-    ),
     "How much revenue comes from new vs returning customers?": (
         "two rules behind it, and neither would return revenue split by "
         "segment. The repeat-customer rule counts customers; the total-revenue "
@@ -171,11 +131,6 @@ SHADOWING_RATIONALE: dict[str, str] = {
         "more than one category', so it matches and would return the count of "
         "all orders rather than of the cross-category subset — a plausible "
         "single number, several times too large."
-    ),
-    "What is the average revenue per customer in each region?": (
-        "the ungrouped ARPU rule keys on 'revenue per customer' and does not "
-        "look at 'region', so it would return one global average with the "
-        "regional split silently dropped -- correctly labelled, wrong grain."
     ),
 }
 

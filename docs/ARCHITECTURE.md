@@ -221,16 +221,18 @@ protects the target file; only the authorizer covers the whole engine surface
 A string-level check has one failure mode the authorizer does not: it can refuse
 a query that was never dangerous. `nl2sql.runner._scan` makes one left-to-right
 pass over the SQL and returns it twice — once as written (comments removed) for
-execution, once with the body of every string literal blanked for the checks to
+execution, once with everything inside quotes blanked for the checks to
 read. Without that split the checks conflate data with syntax three ways:
 `WHERE name = 'Create'` trips the keyword denylist, `'a; b'` reads as two
 statements, and stripping comments before finding literals truncated
 `SELECT 'x -- y'` to `SELECT 'x` — a syntax error in SQL the caller never wrote.
-Only single-quoted literals are recognized, which is a real limit and a
-deliberate one: nothing here generates `"quoted identifiers"`, so the second
-quoting rule would be a branch with no query behind it. Blanking literals cannot
-weaken the boundary, because the executed text is unchanged and a `DELETE` inside
-a string was never a `DELETE`.
+Quoted identifiers (`"..."`, and SQLite's `` `...` `` and `[...]` spellings) are
+handled by the same rule. They were originally left out on the grounds that
+nothing here generates them, which was true of the offline catalog and wrong
+elsewhere: the LLM prompt asks for clear column aliases, so `AS "Last Update"` is
+a query to expect, and a table named `"Order Details"` in a `--db` database cannot
+be queried any other way. Blanking cannot weaken the boundary, because the
+executed text is unchanged and SQLite never reads a quoted `DELETE` as a keyword.
 
 The first two layers answer *may this run*; the third answers *for how long*.
 They are different questions, and the first two cannot reach the second: a
@@ -429,9 +431,10 @@ Tests are grouped by the invariant they defend, not by module:
   where an answer depends on catalog order are enumerated rather than
   discovered. The first asks whether a rule ever wins; the second asks which
   rules lost, and to whom.
-* **Harness correctness** — `test_evaluate.py`, `test_report_comparison.py`.
-  The thing that grades the system needs grading too; a harness that scores a
-  wrong answer as correct is worse than no harness.
+* **Harness correctness** — `test_evaluate.py`, `test_report_comparison.py`,
+  `test_eval_exit_codes.py`. The thing that grades the system needs grading too;
+  a harness that scores a wrong answer as correct is worse than no harness, and
+  one that prints a failure but exits 0 is a gate CI cannot see.
 * **Documentation** — `test_docs.py` checks the figures quoted in the README
   against `evals/gold.jsonl`, and `test_architecture_doc.py` checks this file
   against the package. Prose that claims a number is a claim like any other, and
@@ -440,7 +443,9 @@ Tests are grouped by the invariant they defend, not by module:
 
 CI runs ruff and `mypy --strict` as separate jobs, then the suite on Python
 3.10–3.12, then the evaluation harness — which exits non-zero unless every gold
-question passes, so a regression in generated SQL fails the build even when
+question passes, no precision guard trips and every gating paraphrase pair
+still routes to its canonical rule (`test_eval_exit_codes.py` drives each
+branch), so a regression in generated SQL fails the build even when
 every unit test still passes. The type job checks `nl2sql/`, `evals/` and
 `scripts/` on the oldest supported interpreter and without the optional `openai`
 extra installed, which is what pins the promise that the offline path carries no

@@ -133,6 +133,81 @@ _GROUPED = (
 #: nearest-question suggestions, instead of a total wearing a breakdown's label.
 _UNGROUPED_ONLY = rf"\A(?!.*(?:{_GROUPED}))"
 
+#: Prefix for a one-row rule whose *own* question says "per customer", e.g.
+#: average revenue per customer (ARPU).
+#:
+#: :data:`_UNGROUPED_ONLY` cannot guard such a rule, because "per customer" is
+#: one of the breakdowns it declines: "revenue by customer" and "revenue per
+#: customer" share a preposition but not a meaning. Left unguarded, the ARPU
+#: rule answered "average revenue per customer by category" (or "... for each
+#: month", "... by quarter") with its single all-customers figure — the same
+#: silently dropped grouping the sibling guard exists to stop.
+#:
+#: This is :data:`_UNGROUPED_ONLY` with one exemption. The inner negative
+#: lookahead runs at each position where a :data:`_GROUPED` phrase could start
+#: and vetoes only the literal "per customer(s)"; every other breakdown in the
+#: question still makes the rule decline. "per each customer" is not exempted
+#: and declines, which is the safe direction for a phrasing nobody uses.
+_UNGROUPED_EXCEPT_PER_CUSTOMER = (
+    rf"\A(?!.*(?:(?!\bper\s+customers?\b)(?:{_GROUPED})))"
+)
+
+#: A comparison at a cadence other than monthly: "year-over-year", "quarter on
+#: quarter", "YoY", "quarterly growth", "weekly growth". Used only as part of
+#: :data:`_MONTHLY_CHANGE_ONLY`.
+#:
+#: "monthly" is deliberately absent: it is the cadence these rules compute.
+#: "WoW" is absent too, because as a bare word it is far more often an
+#: exclamation than "week over week", and a missed decline on a phrasing that
+#: rare is cheaper than declining an ordinary question.
+_NON_MONTHLY_CADENCE = (
+    r"\b(?:year|quarter|week|day)[- ]?(?:over|on)[- ]?(?:year|quarter|week|day)\b"
+    r"|\b(?:yoy|qoq)\b"
+    r"|\b(?:annual(?:ly)?|yearly|quarterly|weekly|daily)\b"
+)
+
+#: Prefix for a rule whose SQL compares each month with the previous month,
+#: for the business as a whole.
+#:
+#: Its pattern keys on "revenue growth", which is how people ask about change
+#: at *any* cadence and for *any* slice. Unguarded, "year-over-year revenue
+#: growth", "quarterly revenue growth" and "revenue growth by region" all came
+#: back as the same twelve month-over-month rows: well-formed, labelled
+#: ``month`` / ``revenue_change``, and an answer to a different question. On
+#: this dataset year-over-year is not even answerable, because the orders span
+#: a single calendar year; declining is the only honest result.
+#:
+#: The rule declines (a) any non-monthly cadence and (b) any breakdown in
+#: :data:`_GROUPED` except by month itself. Part (b) uses the same exemption
+#: technique as :data:`_UNGROUPED_EXCEPT_PER_CUSTOMER`: the inner negative
+#: lookahead runs at each position a grouping phrase could start and vetoes
+#: only the month forms ("by month", "for each month", "each month"), so "show
+#: revenue growth by month" still matches while "by region" or "for each
+#: product" declines. Per-category change has its own, earlier rule.
+_MONTHLY_CHANGE_ONLY = (
+    rf"\A(?!.*(?:{_NON_MONTHLY_CADENCE}))"
+    r"(?!.*(?:(?!\b(?:by|per|across)\s+(?:each\s+|every\s+)?months?\b"
+    r"|\b(?:in|for|within|across)\s+(?:each|every)\s+months?\b"
+    rf"|\beach\s+months?\b)(?:{_GROUPED})))"
+)
+
+#: Prefix for a rule that returns revenue *totals* per group, declining a
+#: question that asks how revenue *changed*: "growth", "grew", "trend",
+#: "change".
+#:
+#: The companion of :data:`_MONTHLY_CHANGE_ONLY`. Once the month-over-month
+#: rule stopped answering "quarterly revenue growth" and "revenue growth by
+#: region", those questions fell through to the revenue-by-quarter and
+#: revenue-by-region rules, which return four (or four regional) totals with no
+#: comparison in them: the breakdown asked for, without the change that was the
+#: point of asking. No rule computes growth per region, per category or per
+#: quarter, so declining is the honest answer. Change per category *by month*
+#: has its own rule, registered earlier, and is unaffected.
+_TOTALS_ONLY = (
+    r"\A(?!.*\b(?:growth|grow(?:s|n|ing)?|grew|trend(?:s|ing)?"
+    r"|chang(?:e|ed|es|ing))\b)"
+)
+
 #: A question whose *subject* is one member of a grouping: "which region has
 #: the highest average order value?", "what month had the most orders?". Used
 #: only as the body of :data:`_WHOLE_TABLE_ONLY`.
@@ -744,6 +819,7 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
         (
             re.compile(
                 _PINNED_YEAR_ONLY
+                + rf"(?!.*(?:{_NON_MONTHLY_CADENCE}))"
                 + r".*(?:categor(?:y|ies).*(?:monthly|by\s+month|per\s+month|"
                 r"each\s+month|over\s+time|month[- ]over[- ]month|trend)|"
                 r"(?:monthly|by\s+month|per\s+month|each\s+month|over\s+time|"
@@ -788,9 +864,14 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
         # placed ahead of the broad "total revenue" rule so "revenue growth"
         # phrasings are not shadowed by it, and behind the per-category rule
         # above so a question naming a category keeps that dimension.
+        #
+        # Guarded by _MONTHLY_CHANGE_ONLY: "revenue growth" alone does not say
+        # monthly, so "year-over-year revenue growth" or "revenue growth by
+        # region" must decline rather than receive these monthly rows.
         (
             re.compile(
                 _PINNED_YEAR_ONLY
+                + _MONTHLY_CHANGE_ONLY
                 + r".*(?:month[- ]over[- ]month|(revenue|sales)\s+growth|"
                 r"growth.*(revenue|sales))",
                 re.I,
@@ -1297,8 +1378,16 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
             # question it can answer. The alternation is wrapped in a group so
             # the lookahead applies to all four alternatives, not just the
             # first.
+            #
+            # Guarded by _UNSCOPED_ONLY and _UNGROUPED_EXCEPT_PER_CUSTOMER for
+            # the same reason: the SQL has no date filter and no GROUP BY, so
+            # "... in 2023" or "... by category" would otherwise come back as
+            # the all-time, all-customer figure. The plain _UNGROUPED_ONLY
+            # guard would also decline this rule's own "per customer".
             re.compile(
-                _WHOLE_TABLE_ONLY
+                _UNSCOPED_ONLY
+                + _UNGROUPED_EXCEPT_PER_CUSTOMER
+                + _WHOLE_TABLE_ONLY
                 + r".*(?:\barpu\b|"
                 r"(average|avg|mean).*(revenue|spend|sales).*per\s+customer|"
                 r"(revenue|spend|sales)\s+per\s+customer|"
@@ -1770,6 +1859,10 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
         # customer word *and* a purchase verb alongside the category word
         # (or the unambiguous "penetration" / "cross-sell" vocabulary), so a
         # question about revenue share still falls through to the rule below.
+        # A share whose denominator is named as people -- "percentage of
+        # customers", "share of shoppers" -- is also accepted without a
+        # purchase verb: "what percentage of customers shop in each category"
+        # used no verb from the list and fell through to revenue share.
         #
         # Two details carry the correctness of the metric:
         #
@@ -1795,6 +1888,9 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
         (
             re.compile(
                 r"\bpenetration\b|"
+                r"\b(?:percent(?:age)?|share|proportion|fraction)\s+of\s+"
+                r"(?:(?:our|all|the)\s+)?(?:customers|buyers|shoppers)\b"
+                r".*\bcategor(?:y|ies)\b|"
                 r"cross[-\s]?sell(?:ing)?\b.*categor(?:y|ies)|"
                 r"categor(?:y|ies).*\bcross[-\s]?sell(?:ing)?\b|"
                 r"\b(?:customers?|buyers?|shoppers?)\b.*"
@@ -1825,6 +1921,75 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
             ORDER BY penetration_pct DESC, b.category
             """,
         ),
+        # Each product's share of its own category's revenue -- the mix
+        # *inside* a category, one level below the category-share rule that
+        # follows. "How much of all revenue is Office?" and "how much of
+        # Office's revenue is the Standing Desk Mat?" have different
+        # denominators, and before this rule existed the second was answered
+        # with the first: the category-share pattern only looks for a share
+        # word and a category word, so "what share of its category's revenue
+        # does each product account for?" came back as four category rows,
+        # with no product in them at all. The category-share rule now
+        # declines a question that names products, so the boundary is held
+        # by the two patterns rather than by registration order.
+        #
+        # The SQL differs from category share in one place that matters: the
+        # window is ``SUM(revenue) OVER (PARTITION BY category)`` rather than
+        # ``OVER ()``, so each product is divided by its own category's total
+        # and the percentages sum to 100 within each category, not across the
+        # whole result. Three smaller decisions:
+        #
+        # * LEFT JOIN from products, with COALESCE to 0, so a product that
+        #   never sold is listed at 0% rather than silently missing from its
+        #   category's mix. (Every product sells in the sample data, so this
+        #   changes nothing today; it is what keeps the answer complete on a
+        #   catalog with a dead line.)
+        # * The share is computed from unrounded revenue and rounded once at
+        #   the end, so rounding cannot accumulate into the percentages.
+        # * Grouping is by ``p.id``, not ``p.name``: two products could share
+        #   a name, and grouping by name would merge their revenue.
+        #
+        # The pattern needs a share word, a product word and a category word,
+        # and declines a denominator named as units, orders or people ("share
+        # of units", "percentage of customers"), which this SQL does not
+        # compute. "Product category" is a category, not a product, so a
+        # "product" immediately followed by "categor..." does not count. It
+        # also declines a superlative ("which product has the largest share
+        # of its category?"): that asks for one product, and a full table of
+        # twelve rows is not an answer to it.
+        # _UNSCOPED_ONLY: the SQL covers every order on record.
+        (
+            re.compile(
+                _UNSCOPED_ONLY
+                + r"(?!.*\b(?:units?|quantit(?:y|ies)|orders?|customers?"
+                r"|buyers?|shoppers?)\b)"
+                r"(?!.*\b(?:largest|biggest|highest|most|top|leading"
+                r"|smallest|lowest|least)\b)"
+                r"(?=.*\b(?:percent(?:age)?|share|proportion|fraction)\b)"
+                r"(?=.*\bproducts?\b(?!\s+categor))"
+                r".*\bcategor(?:y|ies)",
+                re.I,
+            ),
+            """
+            WITH product_revenue AS (
+                SELECT p.category AS category,
+                       p.name AS product,
+                       COALESCE(SUM(oi.quantity * oi.unit_price), 0) AS revenue
+                FROM products p
+                LEFT JOIN order_items oi ON oi.product_id = p.id
+                GROUP BY p.id, p.category, p.name
+            )
+            SELECT category,
+                   product,
+                   ROUND(revenue, 2) AS revenue,
+                   ROUND(
+                       100.0 * revenue
+                           / SUM(revenue) OVER (PARTITION BY category), 2
+                   ) AS pct_of_category
+            FROM product_revenue
+            ORDER BY category, pct_of_category DESC, product
+            """,
+        ),
         # Each category's revenue as a share (percentage) of total revenue.
         # A CTE first computes per-category revenue; the outer query divides
         # each category by the grand total obtained with SUM(revenue) OVER ()
@@ -1834,10 +1999,28 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
         # share/percentage word in the matcher, and registering this rule
         # ahead of the plain "revenue by category" rule below, keeps a bare
         # "revenue by category" question routed to that simpler rule.
+        #
+        # The leading lookahead declines a share whose denominator is named
+        # as people ("share of customers", "percentage of buyers"). Those ask
+        # for reach, which the penetration rule above answers; this rule
+        # would return a table of the same shape -- one percentage per
+        # category -- with revenue as the denominator, i.e. the right columns
+        # and the wrong meaning. Declining here rather than relying on the
+        # penetration rule being registered first means the boundary holds
+        # in the pattern itself, so a reorder cannot silently swap the
+        # subject of the answer (``tests/test_shadowing.py`` tracks this).
+        #
+        # The second lookahead declines a question that names products
+        # ("each product's share of its category") for the same reason: the
+        # product-share rule above answers it, and this rule would drop the
+        # product dimension entirely. "Product category" still reaches here.
         (
             re.compile(
-                r"(percent(age)?|share|proportion).*categor|"
-                r"categor.*(percent(age)?|share|proportion)",
+                r"\A(?!.*\b(?:percent(?:age)?|share|proportion|fraction)\s+of\s+"
+                r"(?:(?:our|all|the)\s+)?(?:customers|buyers|shoppers)\b)"
+                r"(?!.*\bproducts?\b(?!\s+categor))"
+                r"(?:.*(percent(age)?|share|proportion).*categor|"
+                r".*categor.*(percent(age)?|share|proportion))",
                 re.I,
             ),
             """
@@ -1890,9 +2073,20 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
         # period-scoped phrasing ("... in 2023", "... this quarter") would
         # otherwise be answered with the all-time figure. See
         # :data:`_UNSCOPED_ONLY`.
+        #
+        # It also declines "per customer": "average revenue per customer by
+        # category" asks for a ratio, and this SQL returns each category's
+        # total. The question used to reach the ungrouped ARPU rule first and
+        # was wrong there too; with that rule now declining groupings, this is
+        # the next pattern it would land on. No rule computes ARPU by
+        # category, so declining is the honest answer.
         (
             re.compile(
-                _UNSCOPED_ONLY + r".*(revenue|sales).*(by|per).*(category)", re.I
+                _UNSCOPED_ONLY
+                + _TOTALS_ONLY
+                + r"(?!.*\bper[\s-]+customers?\b)"
+                + r".*(revenue|sales).*(by|per).*(category)",
+                re.I,
             ),
             """
             SELECT p.category,
@@ -2359,11 +2553,11 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
         # region" (a rank-1 query cannot return three rows), revenue/sales
         # phrasings (this ranks by units, like its category sibling) and the
         # worst-seller phrasings, rather than answer them with a rank-1 units
-        # query. What happens to them next is up to the later rules: "top 3
-        # products per region" has no rule and raises NoRuleMatchError, while
-        # "best-selling products by region by revenue" still reaches the global
-        # best-seller rule, a pre-existing gap this rule neither causes nor
-        # closes.
+        # query. What happens to them next is up to the later rules, and since
+        # the global best-seller rule gained its _UNGROUPED_ONLY guard every one
+        # of them declines: "top 3 products per region" and "best-selling
+        # products by region by revenue" both raise NoRuleMatchError instead of
+        # coming back as a single catalog-wide product.
         #
         # ROW_NUMBER, not RANK: ties resolve to the smaller product id, so each
         # region yields exactly one row and the output is identical on every
@@ -2457,8 +2651,19 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
         # period-scoped phrasing ("... in 2023", "... this quarter") would
         # otherwise be answered with the all-time figure. See
         # :data:`_UNSCOPED_ONLY`.
+        #
+        # Guarded by _UNGROUPED_ONLY as well: the SQL returns one product for
+        # the whole catalog, so "best selling product by month" used to come
+        # back as that single product with the month dropped. The per-region
+        # and per-category winners above are unaffected (they are reached
+        # first, and are no longer *only* reached first: this rule now declines
+        # their questions outright, so their routing no longer depends on
+        # catalog order). Groupings with no rule of their own decline.
         (
-            re.compile(_UNSCOPED_ONLY + r".*(best|top).*selling product", re.I),
+            re.compile(
+                _UNSCOPED_ONLY + _UNGROUPED_ONLY + r".*(best|top).*selling product",
+                re.I,
+            ),
             """
             SELECT p.name,
                    SUM(oi.quantity) AS units_sold
@@ -2831,7 +3036,9 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
         # :data:`_UNSCOPED_ONLY`.
         (
             re.compile(
-                _UNSCOPED_ONLY + r".*(revenue|sales).*\b(?:by|per)\s+regions?\b",
+                _UNSCOPED_ONLY
+                + _TOTALS_ONLY
+                + r".*(revenue|sales).*\b(?:by|per)\s+regions?\b",
                 re.I,
             ),
             """
@@ -3052,6 +3259,7 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
         (
             re.compile(
                 _PINNED_YEAR_ONLY
+                + _TOTALS_ONLY
                 + r".*(?:(revenue|sales).*(by|per).*quarter|quarterly (revenue|sales))",
                 re.I,
             ),

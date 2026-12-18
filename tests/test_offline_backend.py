@@ -2750,6 +2750,7 @@ def test_end_to_end_category_revenue_with_total_row():
         "Cross-selling by category",
         "What percentage of buyers purchased from each category?",
         "How many shoppers ordered from each category?",
+        "What percentage of customers shop in each category?",
     ],
 )
 def test_offline_matches_category_penetration_phrasings(question):
@@ -2786,6 +2787,44 @@ def test_category_penetration_does_not_shadow_the_revenue_share_rule():
     assert "penetration_pct" not in backend.to_sql(
         "Show revenue by category with a total row.", schema=""
     )
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "What share of customers bought from each category?",
+        "What percentage of customers shop in each category?",
+        "What proportion of our buyers purchase from each category?",
+        "Which category has the largest share of customers?",
+    ],
+)
+def test_revenue_share_rule_declines_a_share_of_people(question):
+    # The boundary above holds today because penetration is registered first.
+    # This pins it in the revenue-share pattern itself: whatever the catalog
+    # order, a share whose denominator is customers must never be answered
+    # with revenue percentages. Checked through every matching rule, not just
+    # the winner, so a reorder cannot hide the overlap.
+    backend = OfflineBackend()
+    revenue_share = backend.matching_rule_indexes(
+        "What percentage of revenue comes from each category?"
+    )[0]
+    assert revenue_share not in backend.matching_rule_indexes(question), question
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "What percentage of revenue comes from each category?",
+        "What share of sales does each category contribute?",
+        "Category share of revenue",
+        "Show revenue share by category.",
+    ],
+)
+def test_revenue_share_rule_still_answers_revenue_shares(question):
+    # The decline is keyed on the people word after "share of"; a revenue or
+    # sales denominator, or no stated denominator at all, keeps routing here.
+    sql = OfflineBackend().to_sql(question, schema="")
+    assert "pct_of_total" in sql, question
 
 
 def test_category_penetration_does_not_capture_neighbouring_customer_rules():
@@ -4342,3 +4381,145 @@ def test_above_average_threshold_is_the_arpu_figure():
     _id, _name, _region, total_spent, margin = above.result.rows[0]
     # Each side is rounded to cents independently, so allow two cents.
     assert abs((total_spent - margin) - arpu_figure) <= 0.02
+
+
+# --------------------------------------------------------------------------- #
+# ARPU: the ungrouped rule declines breakdowns and periods it cannot compute
+# --------------------------------------------------------------------------- #
+# The ungrouped ARPU rule returns one all-time, all-customer figure. It could
+# not carry _UNGROUPED_ONLY, because that guard reads "per customer" as a
+# breakdown, so "average revenue per customer by category" used to come back
+# as that single figure. These tests pin the narrower guard from both sides.
+
+_ARPU_QUESTION = "What is the average revenue per customer?"
+_ARPU_BY_REGION_QUESTION = "What is the average revenue per customer in each region?"
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "What is the mean revenue per customer?",
+        "What is our ARPU?",
+        "Show per-customer revenue.",
+        "What is the average spend per customer?",
+    ],
+)
+def test_arpu_keeps_its_own_per_customer_phrasings(question):
+    backend = OfflineBackend()
+    assert backend.to_sql(question, schema="") == backend.to_sql(
+        _ARPU_QUESTION, schema=""
+    )
+
+
+def test_arpu_by_region_still_routes_to_the_grouped_rule():
+    backend = OfflineBackend()
+    by_region = backend.to_sql(_ARPU_BY_REGION_QUESTION, schema="")
+    assert "GROUP BY c.region" in by_region
+    # The ungrouped rule no longer matches this question at all, so the
+    # routing no longer depends on which of the two is registered first.
+    assert backend.to_sql("Show ARPU by region.", schema="") == by_region
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        # Groupings no rule computes ARPU for.
+        "What is the average revenue per customer by category?",
+        "What is the revenue per customer in each category?",
+        "Show average revenue per customer for each month.",
+        "Average spend per customer by quarter",
+        # Periods the SQL has no date filter for.
+        "What is the average revenue per customer in 2023?",
+        "Average revenue per customer over the last 90 days",
+    ],
+)
+def test_arpu_questions_the_sql_cannot_answer_decline(question):
+    # Declining matters on both sides of the fix: before it these reached the
+    # ungrouped ARPU rule, and with only the ARPU guard the category ones fell
+    # through to revenue-by-category, which returns totals, not a ratio.
+    with pytest.raises(NoRuleMatchError):
+        OfflineBackend().to_sql(question, schema="")
+
+
+# --------------------------------------------------------------------------- #
+# Growth: the month-over-month rule declines other cadences and breakdowns
+# --------------------------------------------------------------------------- #
+# The growth rule keys on "revenue growth", which people use for change at any
+# interval and for any slice. Its SQL compares each 2024 month with the one
+# before for the business as a whole, so anything else must decline rather
+# than receive those twelve rows. _TOTALS_ONLY closes the fall-through: the
+# revenue-by-quarter, -region and -category rules return totals, not change.
+
+_MOM_MARKER = "LAG(revenue) OVER (ORDER BY month)"
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Show revenue growth by month.",
+        "What is the monthly revenue growth?",
+        "Show revenue growth for each month.",
+        "What was our month over month revenue growth in 2024?",
+    ],
+)
+def test_monthly_growth_phrasings_still_reach_the_growth_rule(question):
+    # The month exemption in _MONTHLY_CHANGE_ONLY: "by month" and "for each
+    # month" are breakdowns in _GROUPED, but they are the one this SQL computes.
+    assert _MOM_MARKER in OfflineBackend().to_sql(question, schema="")
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        # Other cadences.
+        "What was year-over-year revenue growth?",
+        "Show YoY revenue growth.",
+        "Show quarter-over-quarter revenue growth.",
+        "Show quarter on quarter sales growth.",
+        "Show week-over-week revenue growth.",
+        "Show quarterly revenue growth.",
+        "What is the annual revenue growth?",
+        # Breakdowns the growth SQL does not compute.
+        "Show revenue growth by region.",
+        "Show sales growth by product.",
+        "Show revenue growth for each category.",
+        "Show year-over-year revenue growth by category.",
+        # Change questions that would otherwise fall through to a totals rule.
+        "How has revenue by region changed?",
+        "How did revenue grow by quarter?",
+    ],
+)
+def test_growth_questions_the_sql_cannot_answer_decline(question):
+    with pytest.raises(NoRuleMatchError):
+        OfflineBackend().to_sql(question, schema="")
+
+
+def test_per_category_monthly_change_is_the_only_rule_for_its_question():
+    # "trend by category" still means a monthly series per category, and the
+    # per-category rule answers it; only non-monthly cadences decline there.
+    assert "PARTITION BY category" in OfflineBackend().to_sql(
+        "Show the revenue trend by category.", schema=""
+    )
+    # Before the cadence guards this gold question was also claimed by the
+    # whole-business growth rule and by revenue-by-category, and reached the
+    # per-category rule only by being registered first.
+    backend = OfflineBackend()
+    question = "How has revenue by category changed month over month?"
+    assert len(backend.matching_rule_indexes(question)) == 1
+    sql = backend.to_sql(question, schema="")
+    assert "PARTITION BY category" in sql
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Show revenue by quarter in 2024.",
+        "Show quarterly sales.",
+        "Show revenue by region",
+        "Show revenue by category",
+    ],
+)
+def test_totals_rules_keep_their_plain_questions(question):
+    # _TOTALS_ONLY must decline change words only, not the breakdowns
+    # themselves.
+    assert _MOM_MARKER not in OfflineBackend().to_sql(question, schema="")
