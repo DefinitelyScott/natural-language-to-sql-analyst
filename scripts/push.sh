@@ -10,15 +10,26 @@
 # evaluation harness reaches 100% — so a broken or low-quality increment can
 # never reach the public repo. Run it from anywhere inside the repo.
 #
-# Before any of that, scripts/git_preflight.sh refuses to start when there is
-# no origin, a stale .git lock file, or origin has commits this clone lacks.
+# Before any of that, two cheap checks refuse to start:
+# scripts/check_commit_message.sh rejects a message that is empty or still the
+# "<commit message>" placeholder, and scripts/git_preflight.sh rejects a clone
+# with no origin, a stale .git lock file, or an origin that has commits this
+# clone lacks.
 set -euo pipefail
 
 # Move to the repo root (the directory above this script).
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR/.."
 
-# Git state first: a missing remote, a stale lock or a stale base would make the
+MSG="${1:-chore: update natural-language-to-sql-analyst}"
+
+# The message first: it is the one input the checks below cannot vouch for, and
+# a placeholder noticed once the commit exists can only be fixed by rewriting
+# history. See scripts/check_commit_message.sh for the incident behind this.
+echo "==> Checking commit message"
+bash scripts/check_commit_message.sh "$MSG"
+
+# Git state next: a missing remote, a stale lock or a stale base would make the
 # push fail *after* the slow checks below (and, for a stale base, after the
 # commit). See scripts/git_preflight.sh for why each check exists.
 echo "==> Checking git state"
@@ -31,7 +42,6 @@ if [ -z "${PYTHON:-}" ] && [ -x ".venv/bin/python" ]; then
 else
     PYTHON="${PYTHON:-python3}"
 fi
-MSG="${1:-chore: update natural-language-to-sql-analyst}"
 
 echo "==> Building sample database"
 "$PYTHON" scripts/build_sample_db.py

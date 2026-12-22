@@ -32,12 +32,19 @@ automatically uses `.venv/bin/python` when it exists.
 ./scripts/push.sh "feat: short description of the change"
 ```
 
-The helper:
+The helper runs two quick gates first:
 
-0. checks git state first (`scripts/git_preflight.sh`): it stops if there is no
-   `origin` remote, if a stale `.git/index.lock` is left over, or if `origin` has
-   commits this clone has not pulled — the last one would otherwise surface as a
-   rejected push *after* the commit was made,
+- the commit message (`scripts/check_commit_message.sh`): it stops if the
+  message is empty or is still a placeholder like `<commit message>`, the one
+  mistake no later check would catch and the only one that cannot be fixed
+  after the push without rewriting history;
+- git state (`scripts/git_preflight.sh`): it stops if there is no `origin`
+  remote, if a stale `.git/index.lock` is left over, or if `origin` has commits
+  this clone has not pulled — the last one would otherwise surface as a
+  rejected push *after* the commit was made.
+
+Then it:
+
 1. builds the sample database (`scripts/build_sample_db.py`),
 2. runs the test suite (`pytest`),
 3. runs the evaluation harness (`evals/evaluate.py`),

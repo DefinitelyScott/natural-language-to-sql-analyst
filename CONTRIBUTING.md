@@ -247,7 +247,13 @@ if any of them fail:
 ./scripts/push.sh "feat: add revenue-by-region question pattern + gold row"
 ```
 
-Before those checks it runs `scripts/git_preflight.sh`, which fetches `origin`
-and refuses to continue if your branch is behind it (or if a stale
+Before those checks it runs two cheap gates. `scripts/check_commit_message.sh`
+refuses a message that is empty or is still a placeholder such as
+`<commit message>`; a commit once reached GitHub under exactly that title, and
+the message is the one input none of the other checks looks at. The check is
+narrow on purpose: it does not enforce the `feat:`/`fix:` prefix or a length,
+because the failure it prevents is a message that was never written, not one
+that could be better. Then `scripts/git_preflight.sh` fetches `origin` and
+refuses to continue if your branch is behind it (or if a stale
 `.git/index.lock` is in the way). Run `git pull --rebase origin main` and try
 again; committing on a stale base is what turns into a rejected push.
