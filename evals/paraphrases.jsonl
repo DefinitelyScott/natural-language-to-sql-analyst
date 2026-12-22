@@ -108,3 +108,6 @@
 {"canonical": "What share of its category's revenue does each product account for?", "paraphrase": "Show each product's share of category revenue."}
 {"canonical": "What share of its category's revenue does each product account for?", "paraphrase": "What percentage of each category's revenue comes from each product?"}
 {"canonical": "What share of its category's revenue does each product account for?", "paraphrase": "What proportion of category revenue does each product bring in?"}
+{"canonical": "What percentage of customers are repeat customers?", "paraphrase": "What is the repeat customer rate?"}
+{"canonical": "What percentage of customers are repeat customers?", "paraphrase": "What share of our customers have ordered more than once?"}
+{"canonical": "What percentage of customers are repeat customers?", "paraphrase": "What proportion of buyers are returning customers?"}

@@ -2998,10 +2998,88 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
             ORDER BY repeat_rate_pct DESC, product
             """,
         ),
+        # Repeat customer rate for the business as a whole: of the customers
+        # who have ever ordered, what share came back for a second order.
+        # The count directly below answers "how many repeat customers"; this
+        # answers "what percentage of customers are repeat customers", which
+        # used to fall through to that count on the words "repeat customers"
+        # and come back as a bare integer under a question that asked for a
+        # share. A count labelled ``repeat_customers`` is a plausible-looking
+        # answer, so nothing in the output said the percentage had been
+        # dropped -- the same silent substitution the period and grouping
+        # guards exist to stop, on a different axis.
+        #
+        # The denominator is customers who placed at least one order, not the
+        # customer table: a signed-up customer who never ordered has had no
+        # chance to repeat, and counting them would lower the rate for a
+        # reason unrelated to repeat behavior. This matches the base the
+        # per-product rule above uses (a product's own buyers) and the one the
+        # ARPU rule averages over (paying customers), so the three rates are
+        # read against the same population. ``repeat_customers`` and
+        # ``buyers`` are returned alongside the percentage so the choice of
+        # base is visible in the row and the rate can be re-derived from it.
+        #
+        # Registered ahead of the count so first-match resolution reaches it,
+        # and the count now declines share vocabulary, so the boundary holds
+        # from both sides rather than by order alone. The pattern needs a
+        # share word *and* a repeat word (or the literal "repeat customer
+        # rate"): "what share of customers bought from each category" has
+        # the first but not the second and still reaches the penetration
+        # rule, while "what percentage of revenue comes from repeat
+        # customers" divides revenue, not customers, and is not matched by
+        # the "of customers" clause.
+        #
+        # Guarded by _UNSCOPED_ONLY, _UNGROUPED_ONLY and _WHOLE_TABLE_ONLY:
+        # the SQL has no date filter and returns one row, so "repeat rate in
+        # 2023", "repeat customer rate by region" and "which region has the
+        # highest repeat rate" all decline rather than receive the all-time,
+        # all-region figure.
+        (
+            re.compile(
+                _UNSCOPED_ONLY
+                + _UNGROUPED_ONLY
+                + _WHOLE_TABLE_ONLY
+                + r".*(?:"
+                r"\brepeat[-\s]?(?:customer|buyer|purchaser)s?\s+"
+                r"(?:rate|ratio|percentage|share)\b|"
+                r"\b(?:percent(?:age)?|share|proportion|fraction|ratio)\s+of\s+"
+                r"(?:(?:our|all|the)\s+)?(?:customers|buyers|shoppers)\b.*"
+                r"\b(?:repeat|returning|more\s+than\s+(?:one\s+order|once)"
+                r"|second\s+order)\b"
+                r")",
+                re.I,
+            ),
+            """
+            WITH orders_per_customer AS (
+                SELECT customer_id, COUNT(*) AS order_count
+                FROM orders
+                GROUP BY customer_id
+            )
+            SELECT SUM(CASE WHEN order_count > 1 THEN 1 ELSE 0 END)
+                       AS repeat_customers,
+                   COUNT(*) AS buyers,
+                   ROUND(
+                       100.0
+                       * SUM(CASE WHEN order_count > 1 THEN 1 ELSE 0 END)
+                       / COUNT(*),
+                       1
+                   ) AS repeat_rate_pct
+            FROM orders_per_customer
+            """,
+        ),
         (
             # Guarded by _WHOLE_TABLE_ONLY: this is one count, so "which
-            # region has the most repeat customers?" is declined.
-            re.compile(_WHOLE_TABLE_ONLY + r".*(repeat|returning) customers", re.I),
+            # region has the most repeat customers?" is declined. Also
+            # declines share vocabulary ("percentage", "share", "rate"), which
+            # the repeat-rate rule above answers: without this, a share
+            # phrasing that rule's pattern happened not to recognise would
+            # fall through here and be answered with a count.
+            re.compile(
+                r"\A(?!.*\b(?:percent(?:age)?|share|proportion|fraction|rate|ratio)\b)"
+                + _WHOLE_TABLE_ONLY
+                + r".*(repeat|returning) customers",
+                re.I,
+            ),
             """
             SELECT COUNT(*) AS repeat_customers
             FROM (

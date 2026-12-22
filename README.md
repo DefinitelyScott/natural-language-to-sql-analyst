@@ -213,10 +213,10 @@ grouping preposition. `_UNGROUPED_ONLY` recognises a breakdown by its "by",
 "per" or "in each", but "which region has the highest average order value?"
 names the grouping as its subject instead. It matched the average-order-value
 rule on the words "average order value" and came back as the single all-orders
-figure, which does not name a region at all. Ten rules that return one figure
+figure, which does not name a region at all. Eleven rules that return one figure
 (average and median order value, items per order, revenue per customer,
-customer lifespan, time between orders, the repeat-customer count, and the
-revenue, order and product totals) now decline a question that opens with
+customer lifespan, time between orders, the repeat-customer count and rate, and
+the revenue, order and product totals) now decline a question that opens with
 "which" or "what" followed by a grouping. It is a separate guard and not part
 of `_UNGROUPED_ONLY`, because that guard also sits on rules that return a list
 of customers, and "which customers placed the most orders?" is exactly what
@@ -413,7 +413,14 @@ mean, the customer-level twin of the above-average-categories rule; a filter
 with no `LIMIT`, returning `customer_id` because names repeat and the margin
 over the mean beside each total; it declines below-average, per-region,
 count-or-share and period-scoped phrasings); repeat customers and their mirror image, one-time
-(single-order) customers;
+(single-order) customers; the repeat customer rate (customers with a second
+order as a share of customers who ordered at all, with both counts returned
+beside the percentage so the base is visible; the denominator is buyers rather
+than the customer table, the same population the ARPU and per-product repeat
+rules use, because a customer who never ordered has had no chance to repeat;
+registered ahead of the repeat-customer count, which now declines share
+vocabulary, so "what percentage of customers are repeat customers?" is no
+longer answered with a bare count);
 average revenue per customer, overall and by customer region (the grouped
 form is registered ahead of the global one so "ARPU by region" is not answered
 with a single figure); average customer lifespan; at-risk (lapsed)
@@ -957,7 +964,7 @@ matches the gold result set).
 
 ```
 $ python evals/evaluate.py
-Evaluated 72 questions  |  execution accuracy: 72/72 (100%)  [offline backend]
+Evaluated 73 questions  |  execution accuracy: 73/73 (100%)  [offline backend]
 ```
 
 Run it against the LLM backend with `--llm` to benchmark a model.
@@ -999,8 +1006,8 @@ python evals/evaluate.py --json eval-report.json
 ```json
 {
   "backend": "offline",
-  "total": 72,
-  "passed": 72,
+  "total": 73,
+  "passed": 73,
   "execution_accuracy": 1.0,
   "questions": [
     {
@@ -1088,11 +1095,11 @@ Known gaps are recorded rather than left out. A set assembled only from
 phrasings that already work would measure nothing about the matcher's reach, and
 would quietly reward narrowing a rule. They are reported but do not fail the
 run, and they are excluded from the ratio's denominator, so documenting a gap
-can never improve the headline. The set currently holds **109 gating pairs and
+can never improve the headline. The set currently holds **112 gating pairs and
 1 known gap**:
 
 ```
-Paraphrase robustness: 109/109 rephrasings route to the canonical rule
+Paraphrase robustness: 112/112 rephrasings route to the canonical rule
   Known gaps (not gating): 1
 ```
 
@@ -1126,15 +1133,15 @@ That is not a hypothetical here. The harness measures it and prints it under the
 other two checks:
 
 ```
-Gold independence: 69/72 gold queries are written independently of the rule they test
+Gold independence: 70/73 gold queries are written independently of the rule they test
   Self-comparing (not gating): 3 — these prove the SQL runs, not that it answers the question
     [COPY] rule #38: How many customers do we have?
-    [COPY] rule #69: How many orders do we have?
-    [COPY] rule #71: How many products are in the catalog?
+    [COPY] rule #70: How many orders do we have?
+    [COPY] rule #72: How many products are in the catalog?
 ```
 
 So three rows of the 100% above are still self-referential, and the honest
-reading of the headline is "72/72, of which 69 are real comparisons". Publishing
+reading of the headline is "73/73, of which 70 are real comparisons". Publishing
 that number is the point: an eval set is a claim about a system, and a claim
 nobody has audited for tautologies is worth less than a smaller one that has
 been.
@@ -1148,7 +1155,7 @@ answer by a different route: restating `COUNT(*) FROM products` as
 second opinion, which raises the ratio while proving nothing.
 
 That is exactly what the three remaining rows are, and it is why this number
-stops at 69/72 rather than climbing to 72/72. "How many rows are in this table"
+stops at 70/73 rather than climbing to 73/73. "How many rows are in this table"
 has one honest formulation; the second one needed to clear the comparison would
 be the same query wearing a different function name, and the two could not
 disagree about a primary key however wrong the rule became. The backlog is at
@@ -1221,17 +1228,17 @@ So the harness also reports, for every gold question, every rule it matches
 rather than only the winner:
 
 ```
-Catalog shadowing: 67/72 gold questions match exactly one rule
+Catalog shadowing: 68/73 gold questions match exactly one rule
   Order-dependent (not gating): 5 — these reach the right rule only because it is registered first
     [SHADOWED] Show revenue by region and category.
         also matched by rule #28: Show revenue by category
-        also matched by rule #51: Show revenue by region
+        also matched by rule #52: Show revenue by region
     [SHADOWED] How much revenue comes from new vs returning customers?
-        also matched by rule #49: How many repeat customers are there?
-        also matched by rule #68: What is the total revenue?
+        also matched by rule #50: How many repeat customers are there?
+        also matched by rule #69: What is the total revenue?
 ```
 
-Five of the seventy-two are decided this way, and **none of them is a bug**. In
+Five of the seventy-three are decided this way, and **none of them is a bug**. In
 every case the answering rule's pattern is strictly more demanding than the ones
 behind it — "revenue by region *and category*" ahead of "revenue by category",
 "revenue by category *with a total row*" ahead of "revenue by category" — which
@@ -1314,7 +1321,7 @@ Two details decide whether the reported accuracy is meaningful:
   have?") order is meaningless and rows are compared as a set. For a *ranking*
   ("the top 5 customers by spend") or a *sequence* ("revenue by month"), the
   right rows in the wrong order are a wrong answer, so those rows set
-  `"ordered": true` and are compared as returned. 55 of the 72 gold questions
+  `"ordered": true` and are compared as returned. 55 of the 73 gold questions
   are order-sensitive.
 
 The flag is a judgment about the question, not a mechanical "does the gold SQL

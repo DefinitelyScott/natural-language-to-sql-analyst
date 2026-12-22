@@ -90,3 +90,7 @@
 {"question": "Which product has the largest share of its category?", "reason": "picks one product; the product-share rule lists every product's share of its category, which is not one answer"}
 {"question": "What share of units in each category does each product account for?", "reason": "a share of units, not revenue; the product-share rule divides revenue, and the units-by-category rule has no product split"}
 {"question": "What share of category revenue did each product make in 2024?", "reason": "period-scoped; the product-share rule covers every order on record and would ignore the year"}
+{"question": "What is the repeat customer rate by region?", "reason": "grouped; the repeat-rate rule returns one business-wide figure and would drop the region split, and the repeat-count rule returns a count"}
+{"question": "What was the repeat customer rate in 2023?", "reason": "year-scoped; the repeat-rate SQL has no date filter and would return the all-time rate under a question about one year"}
+{"question": "What percentage of revenue comes from repeat customers?", "reason": "a share of revenue, not of customers; the repeat-rate rule divides customers and the repeat-count rule must not answer a share question with a count"}
+{"question": "Which region has the highest repeat customer rate?", "reason": "picks one region; the repeat-rate rule returns one all-region figure and no rule computes the rate per region"}

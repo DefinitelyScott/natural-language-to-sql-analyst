@@ -28,7 +28,7 @@ DB = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "store.db"
 
 #: How many rules carry the guard. Pinned so that removing it from a rule (or
 #: adding it to a new one) is a deliberate, reviewed edit to this file.
-GUARDED_RULE_COUNT = 10
+GUARDED_RULE_COUNT = 11
 
 
 def _sql(question: str) -> str:
