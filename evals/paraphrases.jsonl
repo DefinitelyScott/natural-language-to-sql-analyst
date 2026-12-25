@@ -111,3 +111,7 @@
 {"canonical": "What percentage of customers are repeat customers?", "paraphrase": "What is the repeat customer rate?"}
 {"canonical": "What percentage of customers are repeat customers?", "paraphrase": "What share of our customers have ordered more than once?"}
 {"canonical": "What percentage of customers are repeat customers?", "paraphrase": "What proportion of buyers are returning customers?"}
+{"canonical": "How do weekends compare with weekdays for orders and revenue?", "paraphrase": "How many orders were placed on weekends vs weekdays?"}
+{"canonical": "How do weekends compare with weekdays for orders and revenue?", "paraphrase": "Do we sell more on weekends or weekdays?"}
+{"canonical": "How do weekends compare with weekdays for orders and revenue?", "paraphrase": "What is the average order value on weekends vs weekdays?"}
+{"canonical": "How do weekends compare with weekdays for orders and revenue?", "paraphrase": "What share of orders happen on the weekend?"}

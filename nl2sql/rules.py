@@ -30,9 +30,14 @@ import re
 #: The single optional ``\w+`` between the qualifier and the unit is what lets
 #: one alternative cover "last month", "last 7 days" and "past few weeks"
 #: without enumerating the fillers.
+#:
+#: "weekend" is listed as its own unit because ``weeks?\b`` does not match it
+#: (the word continues past "week"), and without it "how many orders did we
+#: get this weekend?" fell through to the unscoped order count — the exact
+#: silent substitution :data:`_UNSCOPED_ONLY` exists to prevent.
 _RELATIVE_PERIOD = (
     r"\b(?:last|past|previous|this|current)\s+(?:\w+\s+)?"
-    r"(?:day|week|month|quarter|year)s?\b"
+    r"(?:day|week|weekend|month|quarter|year)s?\b"
 )
 _PERIOD_SCOPED = _RELATIVE_PERIOD + r"|\b(?:19|20)\d{2}\b"
 
@@ -2095,6 +2100,78 @@ def build_catalog() -> list[tuple[re.Pattern[str], str]]:
             JOIN order_items oi ON oi.product_id = p.id
             GROUP BY p.category
             ORDER BY revenue DESC
+            """,
+        ),
+        # Weekend vs weekday split: orders, share of orders, revenue and
+        # average order value for the two kinds of day. A two-row comparison
+        # is what "do we sell more on weekends?" asks for; the day-of-week
+        # rule's seven rows answer a different question and leave the reader
+        # to add up Saturday and Sunday by hand.
+        #
+        # Before this rule every weekend phrasing was answered wrongly
+        # rather than declined, because nothing recognised "weekend" as a
+        # filter: "orders on weekends vs weekdays" fell through to the bare
+        # order count, "revenue on weekends vs weekdays" to the day-of-week
+        # rule, "average order value on weekends" to the all-orders figure
+        # and "revenue from weekend orders" to total revenue. Each returned a
+        # plausible number that silently dropped the split.
+        #
+        # SQLite's strftime('%w') gives Sunday as 0 and Saturday as 6, so
+        # IN (0, 6) is the weekend. Per-order totals are computed in a
+        # derived table first, for the reason the other order-value rules
+        # give: an order's value exists only as an aggregate over its line
+        # items, and COUNT(*) and AVG over raw order_items rows would count
+        # and weight line items rather than orders. The share of orders uses
+        # SUM(COUNT(*)) OVER () so the denominator is the same population the
+        # rows are drawn from, rather than a second query that could drift.
+        #
+        # Weekends are two days in seven, so a weekend share near 28.6% means
+        # orders arrive at the same daily rate on both kinds of day; the
+        # columns are totals, not per-day rates, and the README says so.
+        #
+        # Registered ahead of the average-order-value rules, not merely ahead
+        # of the day-of-week rule, because the plain AOV rule matches
+        # "average order value on weekends vs weekdays" on its own words and
+        # would otherwise win. Guards: _UNSCOPED_ONLY and _TOTALS_ONLY as
+        # usual ("this weekend" and "last weekend" are periods, so
+        # _RELATIVE_PERIOD lists "weekend" as a unit and _UNSCOPED_ONLY
+        # declines them here and in every other unscoped rule); a second
+        # dimension (region, category, product, customer, month, quarter) is
+        # declined because nothing here groups by it; and "which/every/
+        # busiest weekend" is declined because those ask about a particular
+        # weekend, not the weekend/weekday split. The question must also
+        # carry a sales or order word, so a stray "weekend" in an unrelated
+        # question does not route here.
+        (
+            re.compile(
+                _UNSCOPED_ONLY
+                + _TOTALS_ONLY
+                + r"(?!.*\b(?:regions?|categor(?:y|ies)|products?|customers?"
+                r"|segments?|tiers?|months?|quarters?)\b)"
+                r"(?!.*\b(?:which|what|next|every|each|per|busiest|best|worst"
+                r"|top|highest|lowest)\s+weekends?\b)"
+                r"(?=.*\b(?:orders?|revenue|sales|sell(?:s|ing)?|sold|purchases?"
+                r"|order\s+value|aov)\b)"
+                r".*\bweekends?\b",
+                re.I,
+            ),
+            """
+            SELECT CASE WHEN CAST(strftime('%w', order_date) AS INTEGER) IN (0, 6)
+                        THEN 'Weekend' ELSE 'Weekday' END AS day_type,
+                   COUNT(*) AS orders,
+                   ROUND(100.0 * COUNT(*) / SUM(COUNT(*)) OVER (), 1) AS pct_of_orders,
+                   ROUND(SUM(total), 2) AS revenue,
+                   ROUND(AVG(total), 2) AS avg_order_value
+            FROM (
+                SELECT o.id AS id,
+                       o.order_date AS order_date,
+                       SUM(oi.quantity * oi.unit_price) AS total
+                FROM orders o
+                JOIN order_items oi ON oi.order_id = o.id
+                GROUP BY o.id, o.order_date
+            )
+            GROUP BY day_type
+            ORDER BY day_type
             """,
         ),
         # Average order value bucketed by month -- the AOV time-series. Like

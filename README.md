@@ -266,6 +266,13 @@ side effect is one fewer order-dependent gold question below: "average order
 value by month in 2024" no longer also matches the plain average-order-value
 rule, because that rule now declines any question naming a year.
 
+The guard's list of period units ("last month", "past 7 days", "this quarter")
+also names "weekend", because `weeks?\b` does not match a word that continues
+past "week": "how many orders did we get this weekend?" slipped through it and
+was answered with the all-time order count. Adding the unit makes every
+unscoped rule decline "this weekend" and "last weekend" at once, instead of
+each rule guarding the word separately.
+
 The opposite failure lived in the ten time-series rules whose SQL is pinned to
 calendar 2024 (monthly sales, month-over-month growth, cumulative revenue,
 revenue by quarter, and so on). Their patterns accepted any year, so "show
@@ -334,7 +341,7 @@ rule declines any share whose denominator is named as people ("share of
 customers", "percentage of buyers"), so "what share of customers bought from
 each category" cannot be answered with revenue percentages whatever order the
 two rules sit in.
-Also here: the most frequent customers (ranked by order count rather than spend, cut at `RANK() <= 10` instead of `LIMIT 10` so every customer tied for tenth place is kept; registered ahead of the spend leaderboard, which used to answer "top customers by number of orders" with a spend ranking, and it declines "fewest", year-scoped and per-region phrasings); order volume by month (orders and revenue per calendar month, counting orders rather than line items by totalling items per order in a derived table first; it declines year- and window-scoped phrasings rather than answer them with every month on record); revenue by week (orders and revenue per calendar week, each week labelled by the Monday that starts it via `date(order_date, '-6 days', 'weekday 1')` rather than `strftime('%W')`, whose week number restarts every 1 January and would split a week that straddles New Year; a week with no orders has no row, and the first and last weeks can be partial, which on the sample data makes the final row a single day; it declines year-scoped, per-region and summary phrasings such as "average weekly revenue" or "best week"); the busiest calendar days (the ten dates with the most orders, ranked with `RANK()` so tied days visibly share a rank instead of an arbitrary tie-break posing as a ranking; it declines "busiest day of the week" and year-scoped phrasings rather than answer them with all-time dates); units sold by category (volume rather than dollars: `SUM(quantity)` plus `COUNT(DISTINCT order_id)`, since counting rows would count line items as orders); the order-value distribution — a `CASE` ladder over each order's total (computed once in a CTE, since an order's value exists only as an aggregate), reporting orders, share of orders and revenue per band; categories whose revenue beats the mean (a scalar subquery
+Also here: the most frequent customers (ranked by order count rather than spend, cut at `RANK() <= 10` instead of `LIMIT 10` so every customer tied for tenth place is kept; registered ahead of the spend leaderboard, which used to answer "top customers by number of orders" with a spend ranking, and it declines "fewest", year-scoped and per-region phrasings); order volume by month (orders and revenue per calendar month, counting orders rather than line items by totalling items per order in a derived table first; it declines year- and window-scoped phrasings rather than answer them with every month on record); revenue by week (orders and revenue per calendar week, each week labelled by the Monday that starts it via `date(order_date, '-6 days', 'weekday 1')` rather than `strftime('%W')`, whose week number restarts every 1 January and would split a week that straddles New Year; a week with no orders has no row, and the first and last weeks can be partial, which on the sample data makes the final row a single day; it declines year-scoped, per-region and summary phrasings such as "average weekly revenue" or "best week"); the weekend-vs-weekday split (orders, share of orders, revenue and average order value for the two kinds of day, classified with `strftime('%w') IN (0, 6)` over per-order totals so orders rather than line items are counted and averaged; the share uses `SUM(COUNT(*)) OVER ()` so its denominator is the same orders the rows are drawn from; weekends are two days in seven, so a weekend share near 28.6% means the same daily rate on both kinds of day, and the columns are totals rather than per-day rates; it is registered ahead of the average-order-value rules as well as the day-of-week rule, because before it existed "orders on weekends vs weekdays" was answered with the bare order count, "revenue on weekends vs weekdays" with the seven day-of-week rows and "average order value on weekends" with the all-orders figure, each a plausible number that dropped the split; it declines "which weekend", a second dimension such as "weekend revenue by month", and period scopes. One gap is left open on purpose rather than papered over: "weekend revenue by region" is declined here and then answered by the revenue-by-region rule with every day included, because teaching each breakdown rule to refuse a weekend filter is a separate change); the busiest calendar days (the ten dates with the most orders, ranked with `RANK()` so tied days visibly share a rank instead of an arbitrary tie-break posing as a ranking; it declines "busiest day of the week" and year-scoped phrasings rather than answer them with all-time dates); units sold by category (volume rather than dollars: `SUM(quantity)` plus `COUNT(DISTINCT order_id)`, since counting rows would count line items as orders); the order-value distribution — a `CASE` ladder over each order's total (computed once in a CTE, since an order's value exists only as an aggregate), reporting orders, share of orders and revenue per band; categories whose revenue beats the mean (a scalar subquery
 in `WHERE`); revenue by price tier — fixed-threshold `CASE` *banding* of a
 continuous variable, the complement of the `NTILE` spend quartiles below: bands
 have fixed, meaningful boundaries whose populations move with the data, while
@@ -964,7 +971,7 @@ matches the gold result set).
 
 ```
 $ python evals/evaluate.py
-Evaluated 73 questions  |  execution accuracy: 73/73 (100%)  [offline backend]
+Evaluated 74 questions  |  execution accuracy: 74/74 (100%)  [offline backend]
 ```
 
 Run it against the LLM backend with `--llm` to benchmark a model.
@@ -1006,8 +1013,8 @@ python evals/evaluate.py --json eval-report.json
 ```json
 {
   "backend": "offline",
-  "total": 73,
-  "passed": 73,
+  "total": 74,
+  "passed": 74,
   "execution_accuracy": 1.0,
   "questions": [
     {
@@ -1095,11 +1102,11 @@ Known gaps are recorded rather than left out. A set assembled only from
 phrasings that already work would measure nothing about the matcher's reach, and
 would quietly reward narrowing a rule. They are reported but do not fail the
 run, and they are excluded from the ratio's denominator, so documenting a gap
-can never improve the headline. The set currently holds **112 gating pairs and
+can never improve the headline. The set currently holds **116 gating pairs and
 1 known gap**:
 
 ```
-Paraphrase robustness: 112/112 rephrasings route to the canonical rule
+Paraphrase robustness: 116/116 rephrasings route to the canonical rule
   Known gaps (not gating): 1
 ```
 
@@ -1133,15 +1140,15 @@ That is not a hypothetical here. The harness measures it and prints it under the
 other two checks:
 
 ```
-Gold independence: 70/73 gold queries are written independently of the rule they test
+Gold independence: 71/74 gold queries are written independently of the rule they test
   Self-comparing (not gating): 3 — these prove the SQL runs, not that it answers the question
-    [COPY] rule #38: How many customers do we have?
-    [COPY] rule #70: How many orders do we have?
-    [COPY] rule #72: How many products are in the catalog?
+    [COPY] rule #39: How many customers do we have?
+    [COPY] rule #71: How many orders do we have?
+    [COPY] rule #73: How many products are in the catalog?
 ```
 
 So three rows of the 100% above are still self-referential, and the honest
-reading of the headline is "73/73, of which 70 are real comparisons". Publishing
+reading of the headline is "74/74, of which 71 are real comparisons". Publishing
 that number is the point: an eval set is a claim about a system, and a claim
 nobody has audited for tautologies is worth less than a smaller one that has
 been.
@@ -1155,7 +1162,7 @@ answer by a different route: restating `COUNT(*) FROM products` as
 second opinion, which raises the ratio while proving nothing.
 
 That is exactly what the three remaining rows are, and it is why this number
-stops at 70/73 rather than climbing to 73/73. "How many rows are in this table"
+stops at 71/74 rather than climbing to 74/74. "How many rows are in this table"
 has one honest formulation; the second one needed to clear the comparison would
 be the same query wearing a different function name, and the two could not
 disagree about a primary key however wrong the rule became. The backlog is at
@@ -1228,17 +1235,17 @@ So the harness also reports, for every gold question, every rule it matches
 rather than only the winner:
 
 ```
-Catalog shadowing: 68/73 gold questions match exactly one rule
+Catalog shadowing: 69/74 gold questions match exactly one rule
   Order-dependent (not gating): 5 — these reach the right rule only because it is registered first
     [SHADOWED] Show revenue by region and category.
         also matched by rule #28: Show revenue by category
-        also matched by rule #52: Show revenue by region
+        also matched by rule #53: Show revenue by region
     [SHADOWED] How much revenue comes from new vs returning customers?
-        also matched by rule #50: How many repeat customers are there?
-        also matched by rule #69: What is the total revenue?
+        also matched by rule #51: How many repeat customers are there?
+        also matched by rule #70: What is the total revenue?
 ```
 
-Five of the seventy-three are decided this way, and **none of them is a bug**. In
+Five of the seventy-four are decided this way, and **none of them is a bug**. In
 every case the answering rule's pattern is strictly more demanding than the ones
 behind it — "revenue by region *and category*" ahead of "revenue by category",
 "revenue by category *with a total row*" ahead of "revenue by category" — which
@@ -1321,7 +1328,7 @@ Two details decide whether the reported accuracy is meaningful:
   have?") order is meaningless and rows are compared as a set. For a *ranking*
   ("the top 5 customers by spend") or a *sequence* ("revenue by month"), the
   right rows in the wrong order are a wrong answer, so those rows set
-  `"ordered": true` and are compared as returned. 55 of the 73 gold questions
+  `"ordered": true` and are compared as returned. 55 of the 74 gold questions
   are order-sensitive.
 
 The flag is a judgment about the question, not a mechanical "does the gold SQL

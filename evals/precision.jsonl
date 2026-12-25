@@ -94,3 +94,6 @@
 {"question": "What was the repeat customer rate in 2023?", "reason": "year-scoped; the repeat-rate SQL has no date filter and would return the all-time rate under a question about one year"}
 {"question": "What percentage of revenue comes from repeat customers?", "reason": "a share of revenue, not of customers; the repeat-rate rule divides customers and the repeat-count rule must not answer a share question with a count"}
 {"question": "Which region has the highest repeat customer rate?", "reason": "picks one region; the repeat-rate rule returns one all-region figure and no rule computes the rate per region"}
+{"question": "How many orders did we get this weekend?", "reason": "period-scoped; 'this weekend' is one particular weekend, and the split SQL covers every weekend on record (previously answered with the all-time order count)"}
+{"question": "Which weekend had the most orders?", "reason": "picks one weekend; the split rule returns two rows for all weekends against all weekdays and no rule ranks individual weekends"}
+{"question": "Show weekend revenue by month.", "reason": "a second dimension; the split SQL has no GROUP BY month, and the monthly rules have no weekend filter"}
